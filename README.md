@@ -18,6 +18,88 @@ A persistent, embedded key-value storage engine built on an [LSM-tree](https://e
 
 ---
 
+## Why PithosDB?
+
+You need to store data on disk from a .NET app, and the usual options are awkward:
+
+- **Files and JSON/binary dumps** are easy to start with, but you lose data on a crash mid-write, and reads and writes slow down as the data grows.
+- **A full database server** (SQL or NoSQL) means running, securing and upgrading another process for what may be a simple lookup table.
+- **SQLite** is relational. If all you want is "store these bytes under this key", you still pay for schemas, SQL and an ORM.
+
+PithosDB is a small database you add as a library. It runs inside your process, has no server to deploy, and stores your data in a directory.
+
+**Use it when you need:**
+
+| Need | How PithosDB handles it |
+|---|---|
+| Durable storage that survives crashes | Every write goes to a write-ahead log first. On restart, unflushed entries are replayed. |
+| Fast writes on large datasets | LSM-tree design: writes are sequential appends, and compaction runs in the background. |
+| Sorted data and range queries | Keys are stored in byte order. Scan a range or a prefix, ascending or descending. |
+| All-or-nothing updates | Atomic write batches, plus optimistic transactions over a consistent snapshot. |
+| Expiring data (sessions, caches) | Per-entry TTL, with expired entries removed during compaction. |
+| Predictable read latency | Bloom filters, a block cache (LRU or S3-FIFO) and optional LZ4 compression. |
+| Tests that don't touch disk | In-memory mode with the same API. |
+
+**It's probably not the right tool if you need** SQL, joins or secondary indexes, or data shared across several machines (one process owns a data directory). If you need to reach it over the network, [Amphora](server/Amphora/README.md) wraps PithosDB in a REST service.
+
+### How is it different from RocksDB?
+
+Both are LSM-tree key-value stores. The difference is how you consume them.
+
+| | PithosDB | RocksDB |
+|---|---|---|
+| Language | C#, runs on the .NET runtime | C++, used from .NET through a native wrapper |
+| Deployment | One NuGet package | Managed wrapper plus a platform-specific native binary |
+| API | .NET types: `byte[]`, `IEnumerable`, `IAsyncEnumerable`, `async`/`await` | C-style API surfaced through the wrapper |
+| Debugging | Step through the engine in your normal debugger | Native code is opaque to a .NET debugger |
+| Maturity and tuning | Young, with a small set of options | Years of production use at very large scale and hundreds of tuning options |
+| Large scans | Slower (see [benchmarks](#pithosdb-vs-rocksdb)) | Faster |
+
+Pick PithosDB if you want an embedded store that feels like any other .NET library. Pick RocksDB if you need proven behavior at very large scale or its extra features, such as column families.
+
+---
+
+## Getting Started
+
+**1. Install**
+
+```bash
+dotnet add package PithosDB
+```
+
+**2. Store and read data**
+
+```csharp
+using System.Text;
+using PithosDB.Core;
+
+using var db = new PithosDb("./mydata");
+
+db.Put("user:1"u8.ToArray(), "alice"u8.ToArray());
+db.Put("user:2"u8.ToArray(), "bob"u8.ToArray());
+
+if (db.TryGet("user:1"u8.ToArray(), out var value))
+    Console.WriteLine(Encoding.UTF8.GetString(value!));   // alice
+
+foreach (var (k, v) in db.Scan())                         // sorted by key
+    Console.WriteLine($"{Encoding.UTF8.GetString(k)} = {Encoding.UTF8.GetString(v)}");
+```
+
+Run it again and the data is still there. Use `PithosDb.OpenInMemory()` if you don't want files.
+
+**3. Build from source**
+
+```bash
+git clone https://github.com/chayceheiberg/PithosDB.git
+cd PithosDB
+dotnet build
+dotnet test
+```
+
+Requires the [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0).
+
+---
+
 ## Architecture
 
 ```
@@ -219,6 +301,22 @@ Benchmarks run with [BenchmarkDotNet](https://benchmarkdotnet.org/) on .NET 9.0 
 | `Read_Lz4` | 2,769 ns | 1.03 |
 
 LZ4 adds ~3% read latency; when the block cache is enabled the overhead is fully amortised after the first read.
+
+### PithosDB vs RocksDB
+
+100,000 entries with 16-byte keys and 100-byte values, default options on both sides, WAL on, no fsync per write. RocksDB is [RocksDbSharp](https://github.com/curiosity-ai/rocksdb-sharp) 6.2.2. Windows 11 · .NET 9 · BenchmarkDotNet `--job short` (3 iterations).
+
+| Workload | PithosDB | RocksDB |
+|---|---|---|
+| Write 100k entries | 298 ms | 310 ms |
+| 1,000 random reads | 635 µs | 675 µs |
+| Full scan of 100k entries | 36.8 ms | 6.7 ms |
+
+Writes and point reads are about the same. RocksDB scans about 5.5× faster, and PithosDB allocates far more during scans (about 25 MB, against almost none). Results are specific to this machine and RocksDB version, and the short job has wide error bars, so treat them as a rough guide and rerun them yourself:
+
+```bash
+dotnet run -c Release --project benchmarks/PithosDB.Benchmarks.Comparison -- --filter "*"
+```
 
 ### Running Benchmarks
 

@@ -23,6 +23,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "server", "server", "{DAD03C
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Amphora", "server\Amphora\Amphora.csproj", "{ABE07077-5B96-4A3C-ABCD-FC0306803A2A}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PithosDB.Benchmarks.Comparison", "benchmarks\PithosDB.Benchmarks.Comparison\PithosDB.Benchmarks.Comparison.csproj", "{F4A7B62C-A2CE-4AC1-8644-71028C54FF0A}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -93,6 +95,18 @@ Global
 		{ABE07077-5B96-4A3C-ABCD-FC0306803A2A}.Release|x64.Build.0 = Release|Any CPU
 		{ABE07077-5B96-4A3C-ABCD-FC0306803A2A}.Release|x86.ActiveCfg = Release|Any CPU
 		{ABE07077-5B96-4A3C-ABCD-FC0306803A2A}.Release|x86.Build.0 = Release|Any CPU
+		{F4A7B62C-A2CE-4AC1-8644-71028C54FF0A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F4A7B62C-A2CE-4AC1-8644-71028C54FF0A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F4A7B62C-A2CE-4AC1-8644-71028C54FF0A}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{F4A7B62C-A2CE-4AC1-8644-71028C54FF0A}.Debug|x64.Build.0 = Debug|Any CPU
+		{F4A7B62C-A2CE-4AC1-8644-71028C54FF0A}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{F4A7B62C-A2CE-4AC1-8644-71028C54FF0A}.Debug|x86.Build.0 = Debug|Any CPU
+		{F4A7B62C-A2CE-4AC1-8644-71028C54FF0A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F4A7B62C-A2CE-4AC1-8644-71028C54FF0A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F4A7B62C-A2CE-4AC1-8644-71028C54FF0A}.Release|x64.ActiveCfg = Release|Any CPU
+		{F4A7B62C-A2CE-4AC1-8644-71028C54FF0A}.Release|x64.Build.0 = Release|Any CPU
+		{F4A7B62C-A2CE-4AC1-8644-71028C54FF0A}.Release|x86.ActiveCfg = Release|Any CPU
+		{F4A7B62C-A2CE-4AC1-8644-71028C54FF0A}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -103,5 +117,6 @@ Global
 		{D4E5F6A7-B8C9-4012-DEF0-234567890123} = {C3D4E5F6-A7B8-4901-CDEF-123456789012}
 		{50D6F905-5B77-48CF-8966-8FE503A9E97E} = {07C2787E-EAC7-C090-1BA3-A61EC2A24D84}
 		{ABE07077-5B96-4A3C-ABCD-FC0306803A2A} = {DAD03CFC-D5FA-AC94-41C7-9ABAB326F09E}
+		{F4A7B62C-A2CE-4AC1-8644-71028C54FF0A} = {C3D4E5F6-A7B8-4901-CDEF-123456789012}
 	EndGlobalSection
 EndGlobal
