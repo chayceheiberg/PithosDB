@@ -20,13 +20,9 @@ A persistent, embedded key-value database for .NET. Add it as a library, point i
 
 ## Why PithosDB?
 
-You need to store data on disk from a .NET app, and the usual options are awkward:
+PithosDB is a lightweight key-value store with strong performance. It's a single NuGet package written in C#, with no server, no schema and no native dependencies. Add it as a library and it stores your data in a directory, inside your process.
 
-- **Files and JSON/binary dumps** are easy to start with, but you lose data on a crash mid-write, and reads and writes slow down as the data grows.
-- **A full database server** (SQL or NoSQL) means running, securing and upgrading another process for what may be a simple lookup table.
-- **SQLite** is relational. If all you want is "store these bytes under this key", you still pay for schemas, SQL and an ORM.
-
-PithosDB is a small database you add as a library. It runs inside your process, has no server to deploy, and stores your data in a directory.
+It's a pure-.NET contender to RocksDB, matching it on writes and point reads in our [benchmarks](docs/benchmarks.md#pithosdb-vs-rocksdb), and a lighter alternative to SQLite when all you need is "store these bytes under this key".
 
 **Use it when you need:**
 
