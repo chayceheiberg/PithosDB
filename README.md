@@ -38,21 +38,6 @@ It's a pure-.NET contender to RocksDB, matching it on writes and point reads in 
 
 **It's probably not the right tool if you need** SQL, joins or secondary indexes, or data shared across several machines (one process owns a data directory). If you need to reach it over the network, [Amphora](server/Amphora/README.md) wraps PithosDB in a REST service.
 
-### How is it different from RocksDB?
-
-Both are fast key-value stores built on the same family of design. The difference is how you consume them.
-
-| | PithosDB | RocksDB |
-|---|---|---|
-| Language | C#, runs on the .NET runtime | C++, used from .NET through a native wrapper |
-| Deployment | One NuGet package | Managed wrapper plus a platform-specific native binary |
-| API | .NET types: `byte[]`, `IEnumerable`, `IAsyncEnumerable`, `async`/`await` | C-style API surfaced through the wrapper |
-| Debugging | Step through the engine in your normal debugger | Native code is opaque to a .NET debugger |
-| Maturity and tuning | Young, with a small set of options | Years of production use at very large scale and hundreds of tuning options |
-| Large scans | Slower (see [benchmarks](docs/benchmarks.md#pithosdb-vs-rocksdb)) | Faster |
-
-Pick PithosDB if you want an embedded store that feels like any other .NET library. Pick RocksDB if you need proven behavior at very large scale or its extra features, such as column families.
-
 ---
 
 ## Getting Started
