@@ -12,9 +12,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" /></a>
 </p>
 
-A persistent, embedded key-value storage engine built on an [LSM-tree](https://en.wikipedia.org/wiki/Log-structured_merge-tree) architecture. Written in C# targeting .NET 9.
+A persistent, embedded key-value database for .NET. Add it as a library, point it at a directory, and your data is stored durably and read back quickly. There is no server to run. Written in C# for .NET 9.
 
-**Docs:** [Architecture](docs/architecture.md) · [Storage Format](docs/storage-format.md)
+**Docs:** [Usage](docs/usage.md) · [Configuration](docs/configuration.md) · [Benchmarks](docs/benchmarks.md) · [Architecture](docs/architecture.md) · [Storage Format](docs/storage-format.md)
 
 ---
 
@@ -30,21 +30,21 @@ PithosDB is a small database you add as a library. It runs inside your process, 
 
 **Use it when you need:**
 
-| Need | How PithosDB handles it |
+| Need | What you get |
 |---|---|
-| Durable storage that survives crashes | Every write goes to a write-ahead log first. On restart, unflushed entries are replayed. |
-| Fast writes on large datasets | LSM-tree design: writes are sequential appends, and compaction runs in the background. |
-| Sorted data and range queries | Keys are stored in byte order. Scan a range or a prefix, ascending or descending. |
+| Durable storage that survives crashes | Writes are safe once the call returns. After a crash, the database recovers on the next open. |
+| Fast writes on large datasets | Write speed stays steady as data grows. Housekeeping runs in the background. |
+| Sorted data and range queries | Scan a range or a prefix of keys, in ascending or descending order. |
 | All-or-nothing updates | Atomic write batches, plus optimistic transactions over a consistent snapshot. |
-| Expiring data (sessions, caches) | Per-entry TTL, with expired entries removed during compaction. |
-| Predictable read latency | Bloom filters, a block cache (LRU or S3-FIFO) and optional LZ4 compression. |
+| Expiring data (sessions, caches) | Per-entry TTL. Expired entries disappear on their own. |
+| Predictable read latency | Built-in caching and optional compression. |
 | Tests that don't touch disk | In-memory mode with the same API. |
 
 **It's probably not the right tool if you need** SQL, joins or secondary indexes, or data shared across several machines (one process owns a data directory). If you need to reach it over the network, [Amphora](server/Amphora/README.md) wraps PithosDB in a REST service.
 
 ### How is it different from RocksDB?
 
-Both are LSM-tree key-value stores. The difference is how you consume them.
+Both are fast key-value stores built on the same family of design. The difference is how you consume them.
 
 | | PithosDB | RocksDB |
 |---|---|---|
@@ -53,7 +53,7 @@ Both are LSM-tree key-value stores. The difference is how you consume them.
 | API | .NET types: `byte[]`, `IEnumerable`, `IAsyncEnumerable`, `async`/`await` | C-style API surfaced through the wrapper |
 | Debugging | Step through the engine in your normal debugger | Native code is opaque to a .NET debugger |
 | Maturity and tuning | Young, with a small set of options | Years of production use at very large scale and hundreds of tuning options |
-| Large scans | Slower (see [benchmarks](#pithosdb-vs-rocksdb)) | Faster |
+| Large scans | Slower (see [benchmarks](docs/benchmarks.md#pithosdb-vs-rocksdb)) | Faster |
 
 Pick PithosDB if you want an embedded store that feels like any other .NET library. Pick RocksDB if you need proven behavior at very large scale or its extra features, such as column families.
 
@@ -100,251 +100,50 @@ Requires the [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0).
 
 ---
 
-## Architecture
+## Features
 
-```
-Write path:   Put/Delete → WAL (disk) → MemTable (memory) → [flush] → L0 SSTable
-Read path:    MemTable → L0 SSTables → L1 SSTables → ... → Ln SSTables
-Scan path:    k-way merge across MemTable + all SSTable levels → sorted, deduplicated output
-```
+All operations are thread-safe, and each has an async version. See the [Usage Guide](docs/usage.md) for examples of each.
 
-All public operations are **thread-safe**. Concurrent reads proceed in parallel via `ReaderWriterLockSlim`; writes take an exclusive lock.
-
----
-
-## Usage
-
-### Opening a Database
-
-```csharp
-using PithosDB.Core;
-
-using var db = new PithosDb("path/to/data-directory");
-```
-
-The directory is created if it does not exist. On open, any unflushed WAL entries are replayed and existing SSTable files are recovered.
-
-### In-Memory Mode
-
-For testing or ephemeral workloads — no files are written to disk:
-
-```csharp
-using var db = PithosDb.OpenInMemory();
-```
-
-### Writing
-
-```csharp
-byte[] key   = Encoding.UTF8.GetBytes("hello");
-byte[] value = Encoding.UTF8.GetBytes("world");
-
-db.Put(key, value);
-```
-
-### Reading
-
-```csharp
-if (db.TryGet(key, out byte[]? value))
-    Console.WriteLine(Encoding.UTF8.GetString(value!));
-```
-
-### Deleting
-
-```csharp
-db.Delete(key);
-```
-
-Tombstones are written immediately; physical removal happens during compaction.
-
-### Atomic Write Batches
-
-```csharp
-var batch = new WriteBatch()
-    .Put(Encoding.UTF8.GetBytes("user:1"), Encoding.UTF8.GetBytes("alice"))
-    .Put(Encoding.UTF8.GetBytes("user:2"), Encoding.UTF8.GetBytes("bob"))
-    .Delete(Encoding.UTF8.GetBytes("user:0"));
-
-db.Write(batch);
-```
-
-The entire batch is written to the WAL as a single CRC32-guarded record — either all operations survive a crash or none do.
-
-### Range Scanning
-
-```csharp
-// Bounded scan
-foreach (var (key, value) in db.Scan(from: Encoding.UTF8.GetBytes("b"),
-                                      to:   Encoding.UTF8.GetBytes("d")))
-{
-    Console.WriteLine($"{Encoding.UTF8.GetString(key)} = {Encoding.UTF8.GetString(value)}");
-}
-
-// Full scan
-foreach (var (key, value) in db.Scan()) { ... }
-```
-
-### TTL (Time-To-Live)
-
-```csharp
-using var db = new PithosDb("path/to/data-directory", new PithosOptions { EnableTtl = true });
-
-db.Put(key, value, TimeSpan.FromSeconds(30));
-
-// TTL works in write batches too
-var batch = new WriteBatch()
-    .Put(sessionKey, sessionData, TimeSpan.FromHours(1))
-    .Put(cacheKey,   cachedValue, TimeSpan.FromMinutes(5));
-db.Write(batch);
-```
-
-> `EnableTtl` must be set consistently on every open of the same database. Toggling it on an existing database corrupts reads.
-
-### Compaction Filter
-
-```csharp
-public sealed class PrefixFilter : ICompactionFilter
-{
-    public bool ShouldKeep(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value)
-        => !key.StartsWith("tmp:"u8);
-}
-
-using var db = new PithosDb("path/to/data-directory", new PithosOptions
-{
-    CompactionFilter = new PrefixFilter(),
-});
-```
-
-Filtered entries are hidden at read time and physically removed on the next compaction.
-
-### Async API
-
-All operations have async counterparts that offload work to the thread pool, freeing the caller's thread during WAL fsyncs and SSTable reads:
-
-```csharp
-await db.PutAsync(key, value);
-byte[]? value = await db.GetAsync(key);   // null = not found / deleted / expired
-await db.DeleteAsync(key);
-await db.WriteAsync(batch);
-
-await foreach (var (key, value) in db.ScanAsync(from: start, to: end))
-    Console.WriteLine(Encoding.UTF8.GetString(key));
-```
-
----
+- **Put, Get, Delete** on `byte[]` keys and values
+- **Atomic write batches**: several changes that all apply or none do
+- **Range and prefix scans**, ascending or descending, in key order
+- **Transactions and snapshots**: optimistic transactions and consistent point-in-time reads
+- **TTL**: entries that expire automatically
+- **Compaction filters**: your own rule for dropping entries during housekeeping
+- **In-memory mode**: same API, no files, handy for tests
 
 ## Configuration
 
+The defaults work for most uses. To tune memory use, caching, or compression, pass a `PithosOptions`:
+
 ```csharp
 using var db = new PithosDb("path/to/data-directory", new PithosOptions
 {
-    MemTableSizeThreshold        = 8 * 1024 * 1024,
-    BloomFilterFalsePositiveRate = 0.001,
-    BlockCacheSizeBytes          = 32 * 1024 * 1024,
-    BlockCacheKind               = BlockCacheKind.S3Fifo,
-    Compression                  = CompressionKind.Lz4,
+    BlockCacheSizeBytes = 32 * 1024 * 1024,
+    Compression         = CompressionKind.Lz4,
 });
 ```
 
-| Option | Default | Description |
-|---|---|---|
-| `MemTableSizeThreshold` | 4 MB | Raw data bytes before flushing to disk |
-| `BloomFilterFalsePositiveRate` | 1% | Lower = fewer disk reads, larger filter |
-| `LevelCount` | 7 | Total number of compaction levels |
-| `LevelZeroFileCountLimit` | 10 | L0 file count that triggers compaction |
-| `LevelSizeMultiplier` | 10 | File-count limit multiplier per level |
-| `BlockCacheSizeBytes` | 8 MB | Max bytes for the shared block cache; set to 0 to disable |
-| `BlockCacheKind` | `Lru` | Eviction policy: `Lru` or `S3Fifo` |
-| `Compression` | `None` | Block compression: `None` or `Lz4` |
-| `EnableTtl` | `false` | Per-entry TTL. Must be set consistently on every open |
-| `CompactionFilter` | `null` | Optional `ICompactionFilter` applied at read time and compaction |
-| `InMemory` | `false` | Store everything in memory; no files written to disk |
-
----
+See [Configuration](docs/configuration.md) for every option and advice on choosing values.
 
 ## Performance
 
-Benchmarks run with [BenchmarkDotNet](https://benchmarkdotnet.org/) on .NET 9.0 · 12th Gen Intel Core i7-12700F.
+In short, on a modern desktop CPU (full results and methodology in [Benchmarks](docs/benchmarks.md)):
 
-### Writes
+| | Result |
+|---|---|
+| Recent writes read back | ~21 ns |
+| Point read from disk | ~1.5 µs |
+| Write 100k entries | ~300 ms, on par with RocksDB |
+| Cache effect on hot reads | ~4–5× faster |
+| Large scans | ~5.5× slower than RocksDB |
 
-| Method | EntryCount | Mean | Allocated |
-|---|---|---|---|
-| `SequentialPuts` | 1,000 | 5.91 ms | 612 KB |
-| `RandomPuts` | 1,000 | 5.79 ms | 612 KB |
-| `SequentialPuts` | 10,000 | 90.4 ms | 8,728 KB |
-| `RandomPuts` | 10,000 | 97.4 ms | 8,728 KB |
+Results are specific to one machine, so treat them as a rough guide. You can rerun them yourself with the commands in the [benchmarks doc](docs/benchmarks.md#running-the-benchmarks).
 
-### Reads
+## How it works
 
-| Method | Mean | Allocated |
-|---|---|---|
-| `MemTableHit` | 20.9 ns | 0 B |
-| `SSTableHit` | 1,479 ns | 2,192 B |
-| `KeyMiss` | 1,761 ns | 2,160 B |
-
-### Block Cache (256 KB cache, 90/10 hot-key pattern)
-
-| Method | Mean | Ratio | Allocated |
-|---|---|---|---|
-| `NoCache_HotRead` | 6,353 ns | 1.00 | 5,423 B |
-| `Lru_HotRead` | 1,672 ns | 0.26 | 878 B |
-| `S3Fifo_HotRead` | 1,663 ns | 0.26 | 878 B |
-| `NoCache_Mixed` | 6,407 ns | 1.01 | 5,349 B |
-| `Lru_Mixed` | 1,259 ns | 0.20 | 1,028 B |
-| `S3Fifo_Mixed` | 1,149 ns | 0.18 | 1,022 B |
-
-### Block Compression (cache disabled)
-
-| Method | Mean | Ratio |
-|---|---|---|
-| `Read_None` | 2,684 ns | 1.00 |
-| `Read_Lz4` | 2,769 ns | 1.03 |
-
-LZ4 adds ~3% read latency; when the block cache is enabled the overhead is fully amortised after the first read.
-
-### PithosDB vs RocksDB
-
-100,000 entries with 16-byte keys and 100-byte values, default options on both sides, WAL on, no fsync per write. RocksDB is [RocksDbSharp](https://github.com/curiosity-ai/rocksdb-sharp) 6.2.2. Windows 11 · .NET 9 · BenchmarkDotNet `--job short` (3 iterations).
-
-| Workload | PithosDB | RocksDB |
-|---|---|---|
-| Write 100k entries | 298 ms | 310 ms |
-| 1,000 random reads | 635 µs | 675 µs |
-| Full scan of 100k entries | 36.8 ms | 6.7 ms |
-
-Writes and point reads are about the same. RocksDB scans about 5.5× faster, and PithosDB allocates far more during scans (about 25 MB, against almost none). Results are specific to this machine and RocksDB version, and the short job has wide error bars, so treat them as a rough guide and rerun them yourself:
-
-```bash
-dotnet run -c Release --project benchmarks/PithosDB.Benchmarks.Comparison -- --filter "*"
-```
-
-### Running Benchmarks
-
-```bash
-dotnet run -c Release --project benchmarks/PithosDB.Benchmarks
-dotnet run -c Release --project benchmarks/PithosDB.Benchmarks -- --filter "*ReadBenchmarks*"
-```
-
----
-
-## Building & Testing
-
-```bash
-dotnet build
-dotnet test
-```
-
-Requires .NET 9 SDK.
-
----
+PithosDB is built on an LSM-tree: writes are logged and buffered in memory, then flushed to sorted files on disk and merged in the background. The [Architecture](docs/architecture.md) doc covers the components and design decisions, and [Storage Format](docs/storage-format.md) describes the on-disk layout.
 
 ## Contributing
 
-Every push and pull request runs the full test suite via GitHub Actions. Releases are published to NuGet automatically when a version tag is pushed:
-
-```bash
-git tag v1.4.0
-git push origin v1.4.0
-```
-
-The publish workflow packs both projects at the tagged version, pushes to NuGet.org, and creates a GitHub Release with auto-generated notes. A `NUGET_API_KEY` secret must be configured under **repo → Settings → Secrets and variables → Actions**.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for building, testing, and releasing.
