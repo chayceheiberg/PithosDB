@@ -6,54 +6,17 @@ PithosDB is an embedded key-value store built on an [LSM-tree](https://en.wikipe
 
 ## Data Flow
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                           Write path                                │
-│                                                                     │
-│  Put / Delete / WriteBatch                                          │
-│        │                                                            │
-│        ├──► WAL (append-only, fsynced)  ──► wal.log               │
-│        │                                                            │
-│        └──► MemTable (in-memory SortedDictionary)                  │
-│                  │                                                  │
-│             [size > threshold]                                      │
-│                  │                                                  │
-│                  └──► SSTableWriter ──► L0_<guid>.sst              │
-│                             │                                       │
-│                        [L0 full]                                    │
-│                             │                                       │
-│                             └──► LeveledCompactor ──► L1, L2, …   │
-└─────────────────────────────────────────────────────────────────────┘
+### Write path
 
-┌─────────────────────────────────────────────────────────────────────┐
-│                           Read path                                 │
-│                                                                     │
-│  TryGet(key)                                                        │
-│        │                                                            │
-│        ├──1. MemTable  (most recent writes, O(log n))              │
-│        │                                                            │
-│        ├──2. L0 SSTables (newest → oldest within level)            │
-│        │       └─ BloomFilter → sparse index → block I/O           │
-│        │                                                            │
-│        └──3. L1 … Ln SSTables (same per-file lookup)               │
-│                                                                     │
-│   Returns on first hit (including tombstones, which stop the       │
-│   search and return "not found" to the caller).                    │
-└─────────────────────────────────────────────────────────────────────┘
+![Write path: a write is logged to the WAL, buffered in the MemTable, flushed to an L0 SSTable and compacted into deeper levels](images/write-path.svg)
 
-┌─────────────────────────────────────────────────────────────────────┐
-│                           Scan path                                 │
-│                                                                     │
-│  Scan(from, to)                                                     │
-│        │                                                            │
-│        └──► k-way merge via PriorityQueue                          │
-│               ├─ MemTable entries                                   │
-│               └─ All SSTable levels (newest-first within level)     │
-│                                                                     │
-│   Duplicate keys: first occurrence wins (newest source).           │
-│   Tombstones and expired TTL entries are filtered out.             │
-└─────────────────────────────────────────────────────────────────────┘
-```
+### Read path
+
+![Read path: a lookup checks the MemTable, then L0 SSTables, then deeper levels; inside each file the bloom filter, sparse index and one data block are consulted](images/read-path.svg)
+
+### Scan path
+
+![Scan path: the MemTable and every SSTable level are merged with a priority queue into sorted, deduplicated output](images/scan-path.svg)
 
 ---
 

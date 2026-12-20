@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="535" viewBox="0 0 900 535" role="img" aria-labelledby="t d" font-family="'Segoe UI', system-ui, -apple-system, Helvetica, Arial, sans-serif">
+<title id="t">PithosDB read path</title>
+<desc id="d">A lookup checks the MemTable, then L0 SSTables newest first, then the deeper levels. The first hit wins, and a tombstone means the key is not found. Inside each SSTable the bloom filter is checked first, then the sparse index picks one data block, which is read from the block cache or disk.</desc>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker>
+</defs>
+<rect x="0.5" y="0.5" width="899" height="534" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+<rect x="20" y="30" width="170" height="70" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+<text x="105.0" y="69.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a" font-family="ui-monospace, 'Cascadia Mono', Consolas, 'SFMono-Regular', monospace">TryGet(key)</text>
+<rect x="300" y="30" width="220" height="70" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="410.0" y="60.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">1. MemTable</text>
+<text x="410.0" y="78.0" text-anchor="middle" font-size="12.5" fill="#475569">newest writes</text>
+<rect x="300" y="165" width="220" height="70" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+<text x="410.0" y="195.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">2. L0 SSTables</text>
+<text x="410.0" y="213.0" text-anchor="middle" font-size="12.5" fill="#475569">newest file first</text>
+<rect x="300" y="300" width="220" height="70" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+<text x="410.0" y="330.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">3. L1 … Ln SSTables</text>
+<text x="410.0" y="348.0" text-anchor="middle" font-size="12.5" fill="#475569">same lookup in each file</text>
+<path d="M190,65 L300,65" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M410,100 L410,165" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="420" y="137" text-anchor="start" font-size="12.5" font-weight="400" fill="#475569">miss</text>
+<path d="M410,235 L410,300" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="420" y="272" text-anchor="start" font-size="12.5" font-weight="400" fill="#475569">miss</text>
+<rect x="640" y="165" width="230" height="70" rx="10" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+<text x="755.0" y="186.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">Result</text>
+<text x="755.0" y="204.0" text-anchor="middle" font-size="12.5" fill="#475569">first hit wins</text>
+<text x="755.0" y="222.0" text-anchor="middle" font-size="12.5" fill="#475569">a tombstone means not found</text>
+<path d="M520,65 L755,65 L755,165" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="765" y="120" text-anchor="start" font-size="12.5" font-weight="400" fill="#475569">hit</text>
+<path d="M520,200 L640,200" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="580" y="192" text-anchor="middle" font-size="12.5" font-weight="400" fill="#475569">hit</text>
+<path d="M520,335 L755,335 L755,235" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="765" y="290" text-anchor="start" font-size="12.5" font-weight="400" fill="#475569">hit</text>
+<line x1="20" y1="405" x2="880" y2="405" stroke="#e2e8f0"/>
+<text x="20" y="432" text-anchor="start" font-size="13.5" font-weight="600" fill="#0f172a">Inside each SSTable file (steps 2 and 3)</text>
+<rect x="20" y="450" width="230" height="62" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+<text x="135.0" y="476.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">Bloom filter</text>
+<text x="135.0" y="494.0" text-anchor="middle" font-size="12.5" fill="#475569">no match: skip the file</text>
+<rect x="335" y="450" width="230" height="62" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+<text x="450.0" y="476.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">Sparse index</text>
+<text x="450.0" y="494.0" text-anchor="middle" font-size="12.5" fill="#475569">binary search: pick one block</text>
+<rect x="650" y="450" width="230" height="62" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+<text x="765.0" y="476.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">Data block</text>
+<text x="765.0" y="494.0" text-anchor="middle" font-size="12.5" fill="#475569">block cache, else disk</text>
+<path d="M250,481 L335,481" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M565,481 L650,481" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+</svg>

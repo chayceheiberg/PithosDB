@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="345" viewBox="0 0 900 345" role="img" aria-labelledby="t d" font-family="'Segoe UI', system-ui, -apple-system, Helvetica, Arial, sans-serif">
+<title id="t">PithosDB write path</title>
+<desc id="d">A write is appended to the write-ahead log, then inserted into the MemTable. When the MemTable passes its size threshold it is flushed to an L0 SSTable, and background compaction merges full levels into the next one down.</desc>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker>
+</defs>
+<rect x="0.5" y="0.5" width="899" height="344" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+<rect x="20" y="40" width="200" height="70" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+<text x="120.0" y="70.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">Put / Delete</text>
+<text x="120.0" y="88.0" text-anchor="middle" font-size="12.5" fill="#475569">WriteBatch</text>
+<rect x="350" y="40" width="200" height="70" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+<text x="450.0" y="70.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">Write-ahead log</text>
+<text x="450.0" y="88.0" text-anchor="middle" font-size="12.5" fill="#475569">wal.log · CRC32 · fsynced</text>
+<rect x="680" y="40" width="200" height="70" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="780.0" y="70.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">MemTable</text>
+<text x="780.0" y="88.0" text-anchor="middle" font-size="12.5" fill="#475569">sorted, in memory</text>
+<path d="M220,75 L350,75" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="285" y="66" text-anchor="middle" font-size="12.5" font-weight="400" fill="#475569">1. log first</text>
+<path d="M550,75 L680,75" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="615" y="66" text-anchor="middle" font-size="12.5" font-weight="400" fill="#475569">2. then buffer</text>
+<rect x="680" y="220" width="200" height="70" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+<text x="780.0" y="250.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">L0 SSTables</text>
+<text x="780.0" y="268.0" text-anchor="middle" font-size="12.5" fill="#475569">fresh flushes</text>
+<rect x="350" y="220" width="200" height="70" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+<text x="450.0" y="250.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">L1 SSTables</text>
+<text x="450.0" y="268.0" text-anchor="middle" font-size="12.5" fill="#475569">merged, larger</text>
+<rect x="20" y="220" width="200" height="70" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+<text x="120.0" y="250.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">L2 … Ln SSTables</text>
+<text x="120.0" y="268.0" text-anchor="middle" font-size="12.5" fill="#475569">largest, oldest data</text>
+<path d="M780,110 L780,220" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="770" y="160" text-anchor="end" font-size="12.5" font-weight="400" fill="#475569">3. flush when size &gt; threshold</text>
+<path d="M680,255 L550,255" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="615" y="246" text-anchor="middle" font-size="12.5" font-weight="400" fill="#475569">4. compact</text>
+<path d="M350,255 L220,255" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="285" y="246" text-anchor="middle" font-size="12.5" font-weight="400" fill="#475569">compact</text>
+<text x="450" y="322" text-anchor="middle" font-size="12.5" font-weight="400" fill="#475569" font-style="italic">Compaction runs in the background and merges a full level into the next one down.</text>
+</svg>

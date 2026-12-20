@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="325" viewBox="0 0 900 325" role="img" aria-labelledby="t d" font-family="'Segoe UI', system-ui, -apple-system, Helvetica, Arial, sans-serif">
+<title id="t">PithosDB scan path</title>
+<desc id="d">A range scan reads the MemTable and every SSTable level in parallel and merges them with a priority queue ordered by key. For duplicate keys the newest source wins, and tombstones and expired entries are dropped from the sorted output.</desc>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker>
+</defs>
+<rect x="0.5" y="0.5" width="899" height="324" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+<rect x="20" y="30" width="210" height="60" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="125.0" y="64.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">MemTable</text>
+<rect x="20" y="120" width="210" height="60" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+<text x="125.0" y="154.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">L0 SSTables</text>
+<rect x="20" y="210" width="210" height="60" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+<text x="125.0" y="244.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">L1 … Ln SSTables</text>
+<rect x="370" y="100" width="220" height="100" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+<text x="480.0" y="136.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">K-way merge</text>
+<text x="480.0" y="154.0" text-anchor="middle" font-size="12.5" fill="#475569">priority queue by key</text>
+<text x="480.0" y="172.0" text-anchor="middle" font-size="12.5" fill="#475569">newest source wins ties</text>
+<rect x="700" y="100" width="180" height="100" rx="10" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+<text x="790.0" y="136.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">Sorted output</text>
+<text x="790.0" y="154.0" text-anchor="middle" font-size="12.5" fill="#475569">no duplicates, no</text>
+<text x="790.0" y="172.0" text-anchor="middle" font-size="12.5" fill="#475569">tombstones or expired</text>
+<path d="M230,60 L370,135" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M230,150 L370,150" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M230,240 L370,165" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M590,150 L700,150" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="450" y="300" text-anchor="middle" font-size="12.5" font-weight="400" fill="#475569" font-style="italic">Each key appears once in the output, taken from the newest source that has it.</text>
+</svg>
