@@ -36,7 +36,7 @@ It's a pure-.NET contender to RocksDB, matching it on writes and point reads in 
 | Predictable read latency | Built-in caching and optional compression. |
 | Tests that don't touch disk | In-memory mode with the same API. |
 
-**It's probably not the right tool if you need** SQL, joins or secondary indexes, or data shared across several machines (one process owns a data directory). If you need to reach it over the network, [Amphora](server/Amphora/README.md) wraps PithosDB in a REST service.
+**It's probably not the right tool if you need** SQL, joins or secondary indexes, or data shared across several machines (one process owns a data directory).
 
 ---
 
