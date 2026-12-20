@@ -8,36 +8,7 @@ This document describes the exact binary layout of every file PithosDB writes to
 
 SSTables are immutable files written by `SSTableWriter` and read by `SSTableReader`. Every flush and every compaction output produces one new SSTable.
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│  Data blocks                                                     │
-│  (one or more, each ≤ 4 KB of uncompressed entry data)          │
-│                                                                  │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │ compression  : uint8   — 0 = none, 1 = LZ4                │  │
-│  │ payloadLen   : int32   — byte length of the payload field  │  │
-│  │ payload      : byte[]  — compressed or raw block data      │  │
-│  │ CRC32        : uint32  — over compression + payloadLen + payload │
-│  └────────────────────────────────────────────────────────────┘  │
-│  (repeated for every block)                                      │
-├──────────────────────────────────────────────────────────────────┤
-│  Bloom filter section          (at offset bloomOffset)           │
-│    hashCount   : int32         — number of hash functions        │
-│    bitCount    : int32         — length of the bits array        │
-│    bits        : bool[]        — one bool per bit (not packed)   │
-├──────────────────────────────────────────────────────────────────┤
-│  Sparse index section          (at offset indexOffset)           │
-│    count       : int32         — number of index entries         │
-│    entries     : (repeated)                                      │
-│      keyLen    : int32                                           │
-│      key       : byte[]        — first key of the block          │
-│      offset    : int64         — byte offset of the block start  │
-├──────────────────────────────────────────────────────────────────┤
-│  Footer                        (last 16 bytes)                   │
-│    bloomOffset : int64         — byte offset of bloom section    │
-│    indexOffset : int64         — byte offset of index section    │
-└──────────────────────────────────────────────────────────────────┘
-```
+![SSTable file layout: data blocks, bloom filter section, sparse index section and a 16-byte footer](images/sstable-layout.svg)
 
 ### Data block payload layout
 
