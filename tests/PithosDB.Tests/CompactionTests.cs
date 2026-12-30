@@ -131,17 +131,19 @@ public class CompactionTests : IDisposable
     [Fact]
     public void Compaction_DeletesSourceFiles()
     {
-        string[] sstsBefore;
-        using (var db = new PithosDb(_dir, Aggressive))
-        {
-            FillDb(db);
-            sstsBefore = Directory.GetFiles(_dir, "*.sst");
-        }
+        using var db = new PithosDb(_dir, Aggressive);
 
-        // After compaction at least some source SSTables should be gone.
-        var sstsAfter = Directory.GetFiles(_dir, "*.sst");
-        Assert.True(sstsAfter.Length < sstsBefore.Length || sstsAfter.Length <= 4,
-            "Expected compaction to delete source SSTable files");
+        // 32 entries × 8 B = 256 B → exactly one flush, which is below the L0 limit,
+        // so this file stays put until the next flush triggers a compaction.
+        FillDb(db, count: 32);
+        var source = Assert.Single(Directory.GetFiles(_dir, "L0_*.sst"));
+
+        FillDb(db, start: 32, count: 168);
+
+        // Compaction is asynchronous — wait up to 5 s for the source file to be deleted.
+        SpinWait.SpinUntil(() => !File.Exists(source), TimeSpan.FromSeconds(5));
+
+        Assert.False(File.Exists(source), "Expected compaction to delete its source SSTable file");
     }
 
     [Fact]
