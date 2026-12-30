@@ -12,7 +12,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" /></a>
 </p>
 
-A persistent, embedded key-value database for .NET. Add it as a library, point it at a directory, and your data is stored durably and read back quickly. There is no server to run. Written in C# for .NET 9.
+A persistent, embedded key-value database for .NET. Add it as a library, point it at a directory, and your data is stored durably and read back quickly.
 
 **Docs:** [Usage](docs/usage.md) · [Configuration](docs/configuration.md) · [Benchmarks](docs/benchmarks.md) · [Architecture](docs/architecture.md) · [Storage Format](docs/storage-format.md)
 
@@ -20,9 +20,9 @@ A persistent, embedded key-value database for .NET. Add it as a library, point i
 
 ## Why PithosDB?
 
-PithosDB is a lightweight key-value store with strong performance. It's a single NuGet package written in C#, with no server, no schema and no native dependencies. Add it as a library and it stores your data in a directory, inside your process.
+PithosDB is a lightweight key-value storage engine with strong performance. It's a single NuGet package written in C#, with no schema and no native dependencies. Add it as a library and it stores your data in a directory, inside your process.
 
-It's a pure-.NET contender to RocksDB, matching it on writes and point reads in our [benchmarks](docs/benchmarks.md#pithosdb-vs-rocksdb), and a lighter alternative to SQLite when all you need is "store these bytes under this key".
+It's a pure-.NET contender to RocksDB, matching it on writes and point reads in our [benchmarks](docs/benchmarks.md#pithosdb-vs-rocksdb), and a lighter alternative to SQLite.
 
 **Use it when you need:**
 
@@ -77,7 +77,7 @@ dotnet build
 dotnet test
 ```
 
-Requires the [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0).
+Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 ---
 

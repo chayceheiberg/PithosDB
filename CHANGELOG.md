@@ -8,6 +8,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - `CompareAndSwap` and `CompareAndSwapAsync` — atomic read-modify-write with "insert if absent" semantics when `expectedValue` is `null`
 
+### Changed
+- **Breaking:** PithosDB and the `pithosdb` shell now target .NET 10. Projects on .NET 9 or earlier need to upgrade, or stay on 1.6.0
+
 ---
 
 ## [1.5.0] - 2026-06-21
