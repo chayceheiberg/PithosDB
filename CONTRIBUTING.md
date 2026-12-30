@@ -20,7 +20,7 @@ git tag v1.4.0
 git push origin v1.4.0
 ```
 
-The publish workflow packs both projects at the tagged version, pushes to NuGet.org, and creates a GitHub Release with auto-generated notes. A `NUGET_API_KEY` secret must be configured under **repo → Settings → Secrets and variables → Actions**.
+The publish workflow packs both projects at the tagged version, pushes to NuGet.org, and creates a GitHub Release with auto-generated notes. It signs in with [trusted publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing), so no API key is stored: nuget.org needs a policy for repository owner `chayceheiberg`, repository `PithosDB` and workflow `publish.yml`, with no environment.
 
 ## Further reading
 
