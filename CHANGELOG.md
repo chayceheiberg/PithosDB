@@ -5,14 +5,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Added
-- `CompareAndSwap` and `CompareAndSwapAsync` — atomic read-modify-write with "insert if absent" semantics when `expectedValue` is `null`
+---
+
+## [2.0.0] - 2026-12-30
 
 ### Changed
 - **Breaking:** PithosDB and the `pithosdb` shell now target .NET 10. Projects on .NET 9 or earlier need to upgrade, or stay on 1.6.0
 
 ### Fixed
 - MemTable size now counts tombstone keys, so delete-heavy workloads trigger flushes instead of growing the MemTable and WAL without bound
+
+---
+
+## [1.6.0] - 2026-06-25
+
+### Added
+- `BeginTransaction` — optimistic transactions with snapshot reads, `Commit`, and `Rollback`; `Commit` throws `TransactionConflictException` when a key that was read has since changed
+- `GetStats` and `GetStatsAsync` — MemTable, SSTable, block cache, and WAL usage
 
 ---
 
@@ -31,6 +40,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.4.0] - 2026-06-20
 
 ### Added
+- `CompareAndSwap` and `CompareAndSwapAsync` — atomic read-modify-write with "insert if absent" semantics when `expectedValue` is `null`
 - `PutAsync`, `GetAsync`, `DeleteAsync`, `WriteAsync`, `ScanAsync` — full async API via `Task.Run` wrappers; compatible with ASP.NET and other async-first hosts
 - `PithosDb.OpenInMemory()` and `PithosOptions.InMemory` — in-memory mode with no WAL, no SSTable flushes, and no disk I/O; useful for testing and ephemeral workloads
 - `pithosdb` dotnet global tool — install and run the interactive shell from anywhere with `dotnet tool install`
