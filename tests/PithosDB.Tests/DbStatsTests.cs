@@ -126,6 +126,21 @@ public class DbStatsTests : IDisposable
         Assert.Equal(stats.TotalSstDiskSizeBytes, stats.DiskSizeBytesPerLevel.Sum());
     }
 
+    [Fact]
+    public void GetStats_DeleteOnlyWorkload_TriggersFlush()
+    {
+        using var db = new PithosDb(_dir, new PithosOptions { MemTableSizeThreshold = 64 });
+
+        // 16 distinct 4-byte keys = exactly 64 bytes of tombstones.
+        for (int i = 0; i < 16; i++)
+            db.Delete(K($"k{i:D3}"));
+
+        var stats = db.GetStats();
+        Assert.True(stats.TotalSstDiskSizeBytes > 0);
+        Assert.Equal(0, stats.MemTableEntryCount);
+        Assert.Equal(0L, stats.MemTableSizeBytes);
+    }
+
     // ── WAL stats (disk-backed) ───────────────────────────────────────────
 
     [Fact]

@@ -11,6 +11,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - **Breaking:** PithosDB and the `pithosdb` shell now target .NET 10. Projects on .NET 9 or earlier need to upgrade, or stay on 1.6.0
 
+### Fixed
+- MemTable size now counts tombstone keys, so delete-heavy workloads trigger flushes instead of growing the MemTable and WAL without bound
+
 ---
 
 ## [1.5.0] - 2026-06-21

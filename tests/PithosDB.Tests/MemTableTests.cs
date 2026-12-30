@@ -93,6 +93,47 @@ public class MemTableTests
     }
 
     [Fact]
+    public void SizeBytes_DeleteAbsentKey_CountsTombstoneKey()
+    {
+        var table = new MemTable();
+        table.Delete(K("ghost"));
+
+        Assert.Equal(5, table.SizeBytes);
+    }
+
+    [Fact]
+    public void SizeBytes_DeleteExistingKey_DropsOnlyTheValue()
+    {
+        var table = new MemTable();
+        table.Put(K("key"), V("value"));
+        table.Delete(K("key"));
+
+        Assert.Equal(3, table.SizeBytes);
+    }
+
+    [Fact]
+    public void SizeBytes_DeleteTwice_CountsKeyOnce()
+    {
+        var table = new MemTable();
+        table.Put(K("key"), V("value"));
+        table.Delete(K("key"));
+        table.Delete(K("key"));
+
+        Assert.Equal(3, table.SizeBytes);
+    }
+
+    [Fact]
+    public void SizeBytes_PutAfterDelete_CountsKeyAndNewValue()
+    {
+        var table = new MemTable();
+        table.Put(K("key"), V("value"));
+        table.Delete(K("key"));
+        table.Put(K("key"), V("new"));
+
+        Assert.Equal(6, table.SizeBytes);
+    }
+
+    [Fact]
     public void Clear_ResetsTableAndSize()
     {
         var table = new MemTable();

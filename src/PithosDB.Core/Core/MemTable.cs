@@ -13,7 +13,10 @@ public class MemTable
 
     private long _sizeBytes;
 
-    /// <summary>Approximate in-memory size of all keys and values in bytes.</summary>
+    /// <summary>
+    /// Approximate in-memory size in bytes: the sum of all key and value lengths.
+    /// Tombstones count their key length.
+    /// </summary>
     public long SizeBytes => _sizeBytes;
 
     /// <summary>Number of entries including tombstones.</summary>
@@ -43,7 +46,9 @@ public class MemTable
     public void Delete(byte[] key)
     {
         if (_data.TryGetValue(key, out var existing))
-            _sizeBytes -= key.Length + (existing?.Length ?? 0);
+            _sizeBytes -= existing?.Length ?? 0;
+        else
+            _sizeBytes += key.Length;
 
         _data[key] = null; // tombstone
     }
