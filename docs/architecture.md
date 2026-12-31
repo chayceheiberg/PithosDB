@@ -26,7 +26,7 @@ All public operations are thread-safe via a single `ReaderWriterLockSlim`:
 
 - **Reads** (`TryGet`, `Scan`) acquire a shared read lock — multiple readers proceed concurrently.
 - **Writes** (`Put`, `Delete`, `Write`) acquire an exclusive write lock — one writer blocks all readers for the duration of the MemTable mutation and the optional flush.
-- **Async API** — `ReaderWriterLockSlim` has thread affinity and cannot span an `await`. Each async method offloads its synchronous counterpart to the thread pool via `Task.Run`, freeing the caller's thread during WAL fsyncs and SSTable reads.
+- **Async API** — `ReaderWriterLockSlim` has thread affinity and cannot span an `await`. Each async method offloads its synchronous counterpart to the thread pool via `Task.Run`, freeing the caller's thread during WAL writes and SSTable reads.
 
 ---
 
@@ -50,12 +50,21 @@ Absorbs writes at in-memory speed. Because it is sorted, `GetSortedEntries()` pr
 
 ### Write-Ahead Log (WAL) — `Core/WriteAheadLog.cs`
 
-**What it is:** The durability guarantee. Every write is appended here and fsynced before touching the MemTable.
+**What it is:** The crash-recovery log. Every write is appended here before touching the MemTable.
 
 **How it works:**  
 An append-only `FileStream` opened in `FileMode.Append`. Each record is serialized into a `MemoryStream`, a CRC32 is computed over the entire record payload, and both are written together before `Flush()`. On startup, `Replay()` reads records sequentially, verifying each CRC. A truncated record or checksum mismatch causes replay to stop — earlier records are unaffected.
 
 The log file is deleted and recreated after every successful MemTable flush to SSTable. This keeps the WAL small: it only ever needs to cover the unflushed MemTable.
+
+**Durability:** `Flush()` hands the record to the operating system; it does not force it to the drive (no `fsync`). With the default `WalSyncMode.Full`, a write is in the OS page cache by the time the call returns:
+
+| Failure | `Full` (default) | `Periodic` | `None` |
+|---|---|---|---|
+| Application crashes | Completed writes survive | Can lose up to one interval of writes | Can lose recent writes |
+| OS crash or power loss | Can lose recent writes | Can lose recent writes | Can lose recent writes |
+
+SSTables and the manifest are also written without `fsync`, so a power loss soon after a flush or compaction can lose those files too.
 
 **Batch atomicity:** `WriteBatch` operations are written as a single `Batch` record. The CRC covers the entire batch payload, so either all operations in a batch survive a crash or none do — there is no partial-batch recovery.
 

@@ -10,7 +10,7 @@
 <text x="120.0" y="88.0" text-anchor="middle" font-size="12.5" fill="#475569">WriteBatch</text>
 <rect x="350" y="40" width="200" height="70" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
 <text x="450.0" y="70.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">Write-ahead log</text>
-<text x="450.0" y="88.0" text-anchor="middle" font-size="12.5" fill="#475569">wal.log · CRC32 · fsynced</text>
+<text x="450.0" y="88.0" text-anchor="middle" font-size="12.5" fill="#475569">wal.log · CRC32 · page cache</text>
 <rect x="680" y="40" width="200" height="70" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
 <text x="780.0" y="70.0" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">MemTable</text>
 <text x="780.0" y="88.0" text-anchor="middle" font-size="12.5" fill="#475569">sorted, in memory</text>
