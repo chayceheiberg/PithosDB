@@ -53,12 +53,14 @@ public sealed class PithosDb : IDisposable
                 ? new S3FifoBlockCache(_options.BlockCacheSizeBytes)
                 : new LruBlockCache(_options.BlockCacheSizeBytes)
             : null;
-        _manifest = new Manifest(directory);
+        bool fsync = _options.WalSyncMode == WalSyncMode.Fsync;
+        _manifest = new Manifest(directory, fsync);
         _compactor = new LeveledCompactor(directory, _options, _readerCache, _blockCache, _manifest, _lock);
         if (!_options.InMemory)
         {
-            _wal = new WriteAheadLog(Path.Combine(directory, "wal.log"), _options.WalSyncMode, _options.WalSyncIntervalMs);
+            if (fsync) DurableIO.SyncParentDirectory(directory);
             RecoverFromWal();
+            _wal = new WriteAheadLog(Path.Combine(directory, "wal.log"), _options.WalSyncMode, _options.WalSyncIntervalMs);
             RecoverSSTables();
 
             _compactionThread = new Thread(CompactionLoop)
@@ -526,16 +528,20 @@ public sealed class PithosDb : IDisposable
         if (_levels.Count == 0) _levels.Add([]);
 
         string sstPath = Path.Combine(_directory, $"L0_{Guid.NewGuid():N}.sst");
-        SSTableWriter.Write(sstPath, _memTable.GetSortedEntries(), _options.BloomFilterFalsePositiveRate, _options.Compression);
+        SSTableWriter.Write(sstPath, _memTable.GetSortedEntries(), _options.BloomFilterFalsePositiveRate, _options.Compression,
+            _options.WalSyncMode == WalSyncMode.Fsync);
         _levels[0].Add(sstPath);
         _readerCache[sstPath] = new SSTableReader(sstPath, _blockCache);
+
+        // The manifest must list the new SSTable before the WAL is deleted. Otherwise a crash in
+        // between leaves an unlisted file, which recovery deletes, and no WAL to replay. A crash
+        // after this line only means the WAL is replayed over data that is already in the SSTable.
+        _manifest.Write(_levels);
         _memTable.Clear();
 
         _wal!.Dispose();
         File.Delete(Path.Combine(_directory, "wal.log"));
         _wal = new WriteAheadLog(Path.Combine(_directory, "wal.log"), _options.WalSyncMode, _options.WalSyncIntervalMs);
-
-        _manifest.Write(_levels);
         SignalCompaction();
     }
 
@@ -568,11 +574,12 @@ public sealed class PithosDb : IDisposable
 
     private void RecoverFromWal()
     {
-        foreach (var (type, key, value) in WriteAheadLog.Replay(Path.Combine(_directory, "wal.log")))
-        {
-            if (type == WalEntryType.Put) _memTable.Put(key, value!);
-            else _memTable.Delete(key);
-        }
+        WriteAheadLog.Recover(Path.Combine(_directory, "wal.log"), _options.WalSyncMode == WalSyncMode.Fsync,
+            (type, key, value) =>
+            {
+                if (type == WalEntryType.Put) _memTable.Put(key, value!);
+                else _memTable.Delete(key);
+            });
     }
 
     private void RecoverSSTables()

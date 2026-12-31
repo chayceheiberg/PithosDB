@@ -28,7 +28,7 @@ It's a pure-.NET contender to RocksDB, matching it on writes and point reads in 
 
 | Need | What you get |
 |---|---|
-| Data that survives application crashes | Once a write returns, it survives your app crashing, and the database recovers on the next open. Recent writes [can be lost](docs/architecture.md#write-ahead-log-wal--corewriteaheadlogcs) if the OS crashes or power fails. |
+| Data that survives application crashes | Once a write returns, it survives your app crashing, and the database recovers on the next open. To also survive an OS crash or power loss, turn on [`Fsync` mode](docs/architecture.md#write-ahead-log-wal--corewriteaheadlogcs). |
 | Fast writes on large datasets | Write speed stays steady as data grows. Housekeeping runs in the background. |
 | Sorted data and range queries | Scan a range or a prefix of keys, in ascending or descending order. |
 | All-or-nothing updates | Atomic write batches, plus optimistic transactions over a consistent snapshot. |

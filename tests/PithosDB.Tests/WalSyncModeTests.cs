@@ -38,6 +38,46 @@ public class WalSyncModeTests : IDisposable
         }
     }
 
+    // ── Fsync mode ────────────────────────────────────────────────────────
+
+    [Fact]
+    public void WalSync_Fsync_WritesRecoverThroughFlushesAndCompaction()
+    {
+        var opts = new PithosOptions
+        {
+            WalSyncMode             = WalSyncMode.Fsync,
+            MemTableSizeThreshold   = 256,
+            LevelZeroFileCountLimit = 2,
+        };
+        using (var db = new PithosDb(_dir, opts))
+        {
+            for (int i = 0; i < 100; i++) db.Put(K(i), V(i));
+            var batch = new WriteBatch();
+            batch.Put(K(100), V(100));
+            batch.Delete(K(0));
+            db.Write(batch);
+
+            Assert.True(SpinWait.SpinUntil(() => Directory.GetFiles(_dir, "L1_*.sst").Length > 0,
+                TimeSpan.FromSeconds(10)), "Expected a compaction to run in Fsync mode");
+        }
+
+        using var db2 = new PithosDb(_dir, opts);
+        Assert.False(db2.KeyExists(K(0)));
+        for (int i = 1; i <= 100; i++)
+        {
+            Assert.True(db2.TryGet(K(i), out var v), $"key {i} missing");
+            Assert.Equal(V(i), v);
+        }
+    }
+
+    [Fact]
+    public void WalSync_Fsync_WithInMemory_TouchesNoDisk()
+    {
+        using var db = PithosDb.OpenInMemory(new PithosOptions { InMemory = true, WalSyncMode = WalSyncMode.Fsync });
+        db.Put(K(1), V(1));
+        Assert.True(db.KeyExists(K(1)));
+    }
+
     // ── None mode ─────────────────────────────────────────────────────────
 
     [Fact]

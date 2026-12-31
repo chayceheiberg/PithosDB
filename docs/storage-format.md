@@ -94,7 +94,7 @@ key          : byte[]
 - Fewer bytes remain than the next field requires (truncated record)
 - CRC32 mismatch (corrupt record or partial write)
 
-This guarantees that a crash mid-write never produces a partially-applied record.
+This guarantees that a crash mid-write never produces a partially-applied record. On open, anything after the last valid record is cut off before new records are appended.
 
 ---
 

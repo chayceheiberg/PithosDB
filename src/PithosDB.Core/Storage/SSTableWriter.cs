@@ -39,7 +39,12 @@ public sealed class SSTableWriter
     /// </param>
     /// <param name="compression">Block compression algorithm. Defaults to <see cref="CompressionKind.None"/>.</param>
     public static void Write(string path, IEnumerable<KeyValuePair<byte[], byte[]?>> entries,
-        double bloomFalsePositiveRate = 0.01, CompressionKind compression = CompressionKind.None)
+        double bloomFalsePositiveRate = 0.01, CompressionKind compression = CompressionKind.None) =>
+        Write(path, entries, bloomFalsePositiveRate, compression, flushToDisk: false);
+
+    // When flushToDisk is true, returns only once the file is on the drive.
+    internal static void Write(string path, IEnumerable<KeyValuePair<byte[], byte[]?>> entries,
+        double bloomFalsePositiveRate, CompressionKind compression, bool flushToDisk)
     {
         var entryList = entries.ToList();
 
@@ -85,6 +90,10 @@ public sealed class SSTableWriter
         // Footer: bloomOffset then indexOffset (16 bytes total)
         writer.Write(bloomOffset);
         writer.Write(indexOffset);
+
+        writer.Flush();
+        stream.Flush(flushToDisk);
+        if (flushToDisk) DurableIO.SyncParentDirectory(path);
     }
 
     private static void FlushBlock(

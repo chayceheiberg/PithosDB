@@ -3,7 +3,7 @@
 namespace PithosDB.Core;
 
 /// <summary>
-/// Controls when the WAL is flushed to the OS write buffer after each write.
+/// Controls how far each write is pushed towards the drive before it returns.
 /// </summary>
 public enum WalSyncMode
 {
@@ -26,6 +26,14 @@ public enum WalSyncMode
     /// recent writes. Appropriate for caches or ephemeral data.
     /// </summary>
     None,
+
+    /// <summary>
+    /// Force every WAL record to the drive (fsync) before the write returns, so completed
+    /// writes also survive an OS crash or power loss, provided the drive honors flush
+    /// requests. SSTables and the manifest are fsynced too. Much slower per write; use
+    /// <see cref="WriteBatch"/> to cover many writes with one fsync.
+    /// </summary>
+    Fsync,
 }
 
 /// <summary>SSTable block compression algorithm.</summary>
@@ -142,8 +150,9 @@ public sealed class PithosOptions
     public ICompactionFilter? CompactionFilter { get; init; } = null;
 
     /// <summary>
-    /// Controls when WAL records are flushed to the OS write buffer.
-    /// Default: <see cref="WalSyncMode.Full"/> (flush after every write).
+    /// Controls when WAL records are flushed, and whether they are forced to the drive.
+    /// Default: <see cref="WalSyncMode.Full"/> (flush to the OS after every write).
+    /// Use <see cref="WalSyncMode.Fsync"/> to survive power loss.
     /// Ignored when <see cref="InMemory"/> is <see langword="true"/>.
     /// </summary>
     public WalSyncMode WalSyncMode { get; init; } = WalSyncMode.Full;

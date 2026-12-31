@@ -122,7 +122,8 @@ public sealed class LeveledCompactor
         try
         {
             var merged = MergeEntries(readers, _options.EnableTtl, _filter);
-            SSTableWriter.Write(outPath, merged, _options.BloomFilterFalsePositiveRate, _options.Compression);
+            SSTableWriter.Write(outPath, merged, _options.BloomFilterFalsePositiveRate, _options.Compression,
+                _options.WalSyncMode == WalSyncMode.Fsync);
         }
         catch
         {
