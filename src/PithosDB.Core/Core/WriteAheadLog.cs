@@ -40,16 +40,16 @@ public sealed class WriteAheadLog : IDisposable
     /// <param name="path">Path to the WAL file.</param>
     /// <param name="syncMode">
     /// Controls when data is flushed to the OS write buffer.
-    /// <see cref="WalSyncMode.PageCache"/> (default) flushes after every record.
+    /// <see cref="WalSyncMode.OsBuffer"/> (default) flushes after every record.
     /// <see cref="WalSyncMode.Fsync"/> also forces every record to the drive.
     /// <see cref="WalSyncMode.Periodic"/> flushes on a background timer.
-    /// <see cref="WalSyncMode.None"/> never flushes explicitly.
+    /// <see cref="WalSyncMode.AppBuffer"/> never flushes explicitly.
     /// </param>
     /// <param name="syncIntervalMs">
     /// Background flush interval in milliseconds. Only used when
     /// <paramref name="syncMode"/> is <see cref="WalSyncMode.Periodic"/>.
     /// </param>
-    public WriteAheadLog(string path, WalSyncMode syncMode = WalSyncMode.PageCache, int syncIntervalMs = 200)
+    public WriteAheadLog(string path, WalSyncMode syncMode = WalSyncMode.OsBuffer, int syncIntervalMs = 200)
     {
         _syncMode = syncMode;
         _stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
@@ -142,7 +142,7 @@ public sealed class WriteAheadLog : IDisposable
 
     private void FlushRecord()
     {
-        if (_syncMode == WalSyncMode.PageCache) _stream.Flush();
+        if (_syncMode == WalSyncMode.OsBuffer) _stream.Flush();
         else if (_syncMode == WalSyncMode.Fsync)
         {
             // After a failed fsync the OS may have dropped the unwritten pages, so a later

@@ -12,19 +12,19 @@ public class WalSyncModeTests : IDisposable
     private static byte[] K(int i) => BitConverter.GetBytes(i);
     private static byte[] V(int i) => BitConverter.GetBytes(i * 10);
 
-    // ── Default / PageCache mode ───────────────────────────────────────────────
+    // ── Default / OsBuffer mode ───────────────────────────────────────────────
 
     [Fact]
-    public void WalSync_Default_IsPageCache()
+    public void WalSync_Default_IsOsBuffer()
     {
         var opts = new PithosOptions();
-        Assert.Equal(WalSyncMode.PageCache, opts.WalSyncMode);
+        Assert.Equal(WalSyncMode.OsBuffer, opts.WalSyncMode);
     }
 
     [Fact]
-    public void WalSync_PageCache_WritesRecoverAfterReopen()
+    public void WalSync_OsBuffer_WritesRecoverAfterReopen()
     {
-        var opts = new PithosOptions { WalSyncMode = WalSyncMode.PageCache };
+        var opts = new PithosOptions { WalSyncMode = WalSyncMode.OsBuffer };
         using (var db = new PithosDb(_dir, opts))
         {
             for (int i = 0; i < 10; i++) db.Put(K(i), V(i));
@@ -39,10 +39,11 @@ public class WalSyncModeTests : IDisposable
     }
 
     [Fact]
-    public void WalSync_Full_IsAliasForPageCache()
+    public void WalSync_FormerNames_StillWork()
     {
-#pragma warning disable CS0618 // the obsolete name must keep working
-        Assert.Equal(WalSyncMode.PageCache, WalSyncMode.Full);
+#pragma warning disable CS0618 // the obsolete names must keep working
+        Assert.Equal(WalSyncMode.OsBuffer, WalSyncMode.Full);
+        Assert.Equal(WalSyncMode.AppBuffer, WalSyncMode.None);
 #pragma warning restore CS0618
     }
 
@@ -86,12 +87,12 @@ public class WalSyncModeTests : IDisposable
         Assert.True(db.KeyExists(K(1)));
     }
 
-    // ── None mode ─────────────────────────────────────────────────────────
+    // ── AppBuffer mode ─────────────────────────────────────────────────────────
 
     [Fact]
-    public void WalSync_None_WritesRecoverAfterCleanClose()
+    public void WalSync_AppBuffer_WritesRecoverAfterCleanClose()
     {
-        var opts = new PithosOptions { WalSyncMode = WalSyncMode.None };
+        var opts = new PithosOptions { WalSyncMode = WalSyncMode.AppBuffer };
         using (var db = new PithosDb(_dir, opts))
         {
             for (int i = 0; i < 10; i++) db.Put(K(i), V(i));
@@ -106,9 +107,9 @@ public class WalSyncModeTests : IDisposable
     }
 
     [Fact]
-    public void WalSync_None_DeletesRecoverAfterCleanClose()
+    public void WalSync_AppBuffer_DeletesRecoverAfterCleanClose()
     {
-        var opts = new PithosOptions { WalSyncMode = WalSyncMode.None };
+        var opts = new PithosOptions { WalSyncMode = WalSyncMode.AppBuffer };
         using (var db = new PithosDb(_dir, opts))
         {
             for (int i = 0; i < 5; i++) db.Put(K(i), V(i));
@@ -195,19 +196,19 @@ public class WalSyncModeTests : IDisposable
     }
 
     [Fact]
-    public void WalSync_PageCache_IntervalIgnored()
+    public void WalSync_OsBuffer_IntervalIgnored()
     {
         // WalSyncIntervalMs is only validated for Periodic mode — other modes ignore it.
-        var opts = new PithosOptions { WalSyncMode = WalSyncMode.PageCache, WalSyncIntervalMs = 0 };
+        var opts = new PithosOptions { WalSyncMode = WalSyncMode.OsBuffer, WalSyncIntervalMs = 0 };
         using var db = new PithosDb(_dir, opts);
         db.Put(K(0), V(0));
         Assert.True(db.TryGet(K(0), out _));
     }
 
     [Fact]
-    public void WalSync_None_IntervalIgnored()
+    public void WalSync_AppBuffer_IntervalIgnored()
     {
-        var opts = new PithosOptions { WalSyncMode = WalSyncMode.None, WalSyncIntervalMs = 0 };
+        var opts = new PithosOptions { WalSyncMode = WalSyncMode.AppBuffer, WalSyncIntervalMs = 0 };
         using var db = new PithosDb(_dir, opts);
         db.Put(K(0), V(0));
         Assert.True(db.TryGet(K(0), out _));
@@ -216,9 +217,9 @@ public class WalSyncModeTests : IDisposable
     // ── All modes round-trip ──────────────────────────────────────────────
 
     [Theory]
-    [InlineData(WalSyncMode.PageCache)]
+    [InlineData(WalSyncMode.OsBuffer)]
     [InlineData(WalSyncMode.Periodic)]
-    [InlineData(WalSyncMode.None)]
+    [InlineData(WalSyncMode.AppBuffer)]
     public void WalSync_AllModes_PutGetDelete(WalSyncMode mode)
     {
         var opts = new PithosOptions { WalSyncMode = mode, WalSyncIntervalMs = 50 };

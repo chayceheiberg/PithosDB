@@ -25,7 +25,7 @@ using var db = new PithosDb("path/to/data-directory", new PithosOptions
 | `Compression` | `None` | Block compression: `None` or `Lz4` |
 | `EnableTtl` | `false` | Per-entry TTL. Must be set consistently on every open |
 | `CompactionFilter` | `null` | Optional `ICompactionFilter` applied at read time and during compaction |
-| `WalSyncMode` | `PageCache` | How far a write gets before the call returns: `Fsync`, `PageCache`, `Periodic` or `None`. See [durability](architecture.md#write-ahead-log-wal--corewriteaheadlogcs) |
+| `WalSyncMode` | `OsBuffer` | How far a write gets before the call returns: `Fsync`, `OsBuffer`, `Periodic` or `AppBuffer`. See [durability](architecture.md#write-ahead-log-wal--corewriteaheadlogcs) |
 | `WalSyncIntervalMs` | 200 | Flush interval when `WalSyncMode` is `Periodic` |
 | `InMemory` | `false` | Store everything in memory; no files written to disk |
 

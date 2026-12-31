@@ -12,11 +12,11 @@ public enum WalSyncMode
     /// forcing it to the drive. Completed writes survive an application crash, but recent ones
     /// can be lost in an OS crash or power loss. Use <see cref="Fsync"/> to survive those too.
     /// </summary>
-    PageCache = 0,
+    OsBuffer = 0,
 
-    /// <summary>Former name of <see cref="PageCache"/>. This mode has never used fsync.</summary>
-    [Obsolete("Renamed to PageCache, because this mode does not fsync. Use Fsync to survive power loss.")]
-    Full = PageCache,
+    /// <summary>Former name of <see cref="OsBuffer"/>. This mode has never used fsync.</summary>
+    [Obsolete("Renamed to OsBuffer, because this mode does not fsync. Use Fsync to survive power loss.")]
+    Full = OsBuffer,
 
     /// <summary>
     /// Flush on a background timer every <see cref="PithosOptions.WalSyncIntervalMs"/>
@@ -26,11 +26,15 @@ public enum WalSyncMode
     Periodic = 1,
 
     /// <summary>
-    /// Never flush explicitly; the OS decides when to write buffered data to disk.
-    /// Maximum throughput; a process or OS crash may lose an unbounded number of
-    /// recent writes. Appropriate for caches or ephemeral data.
+    /// Keep WAL records in the application's own buffer, handing them to the OS only when it
+    /// fills or the log is closed. Maximum throughput; an application crash, OS crash or power
+    /// loss can lose recent writes. Appropriate for caches or ephemeral data.
     /// </summary>
-    None = 2,
+    AppBuffer = 2,
+
+    /// <summary>Former name of <see cref="AppBuffer"/>.</summary>
+    [Obsolete("Renamed to AppBuffer.")]
+    None = AppBuffer,
 
     /// <summary>
     /// Force every WAL record to the drive (fsync) before the write returns, so completed
@@ -156,11 +160,11 @@ public sealed class PithosOptions
 
     /// <summary>
     /// Controls when WAL records are flushed, and whether they are forced to the drive.
-    /// Default: <see cref="WalSyncMode.PageCache"/> (flush to the OS after every write).
+    /// Default: <see cref="WalSyncMode.OsBuffer"/> (flush to the OS after every write).
     /// Use <see cref="WalSyncMode.Fsync"/> to survive power loss.
     /// Ignored when <see cref="InMemory"/> is <see langword="true"/>.
     /// </summary>
-    public WalSyncMode WalSyncMode { get; init; } = WalSyncMode.PageCache;
+    public WalSyncMode WalSyncMode { get; init; } = WalSyncMode.OsBuffer;
 
     /// <summary>
     /// Flush interval in milliseconds used when <see cref="WalSyncMode"/> is

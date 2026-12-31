@@ -9,7 +9,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `WalSyncMode.Fsync` — forces every write, new SSTables and the manifest to the drive, so completed writes survive an OS crash or power loss. Off by default
 
 ### Changed
-- `WalSyncMode.Full` is now called `WalSyncMode.PageCache`, because it does not fsync. `Full` still works but is marked obsolete
+- `WalSyncMode.Full` is now `OsBuffer` and `WalSyncMode.None` is now `AppBuffer`, so the names say where a write is when the call returns. The old names still work but are marked obsolete
 
 ### Fixed
 - Writes made after recovering from a damaged WAL record are no longer lost on the next open

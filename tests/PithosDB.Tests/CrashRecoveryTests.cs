@@ -46,7 +46,7 @@ public class CrashRecoveryTests : IDisposable
     }
 
     [Theory]
-    [InlineData(WalSyncMode.PageCache)]
+    [InlineData(WalSyncMode.OsBuffer)]
     [InlineData(WalSyncMode.Fsync)]
     public void FlushInterruptedBeforeManifestUpdate_LosesNothing(WalSyncMode mode)
     {
