@@ -91,11 +91,10 @@ public sealed class PithosDb : IDisposable
     /// A MemTable flush (and possible compaction) is triggered when the buffer
     /// exceeds <see cref="PithosOptions.MemTableSizeThreshold"/>.
     /// </summary>
-    public void Put(byte[] key, byte[] value)
-    {
-        var stored = _options.EnableTtl ? ValueCodec.Encode(value) : value;
-        _writes.Submit(new WriteRequest([(WalEntryType.Put, key, stored)]));
-    }
+    public void Put(byte[] key, byte[] value) => _writes.Submit(PutRequest(key, value));
+
+    private WriteRequest PutRequest(byte[] key, byte[] value) =>
+        new([(WalEntryType.Put, key, _options.EnableTtl ? ValueCodec.Encode(value) : value)]);
 
     /// <summary>
     /// Inserts or updates <paramref name="key"/> with <paramref name="value"/>, expiring
@@ -106,14 +105,16 @@ public sealed class PithosDb : IDisposable
     /// <exception cref="InvalidOperationException">
     /// Thrown when <see cref="PithosOptions.EnableTtl"/> is <see langword="false"/>.
     /// </exception>
-    public void Put(byte[] key, byte[] value, TimeSpan ttl)
+    public void Put(byte[] key, byte[] value, TimeSpan ttl) => _writes.Submit(PutRequest(key, value, ttl));
+
+    private WriteRequest PutRequest(byte[] key, byte[] value, TimeSpan ttl)
     {
         if (!_options.EnableTtl)
             throw new InvalidOperationException(
                 "TTL writes require PithosOptions.EnableTtl = true.");
 
         var stored = ValueCodec.EncodeWithExpiry(value, DateTimeOffset.UtcNow.Add(ttl));
-        _writes.Submit(new WriteRequest([(WalEntryType.Put, key, stored)]));
+        return new WriteRequest([(WalEntryType.Put, key, stored)]);
     }
 
     /// <summary>
@@ -222,10 +223,9 @@ public sealed class PithosDb : IDisposable
     /// until a new value is written. The tombstone is physically removed during
     /// compaction.
     /// </summary>
-    public void Delete(byte[] key)
-    {
-        _writes.Submit(new WriteRequest([(WalEntryType.Delete, key, null)]));
-    }
+    public void Delete(byte[] key) => _writes.Submit(DeleteRequest(key));
+
+    private static WriteRequest DeleteRequest(byte[] key) => new([(WalEntryType.Delete, key, null)]);
 
     /// <summary>
     /// Deletes all live keys in the inclusive range [<paramref name="from"/>,
@@ -234,20 +234,19 @@ public sealed class PithosDb : IDisposable
     /// omit both to delete every key in the database. Keys inserted concurrently
     /// between the scan and the batch write are not affected.
     /// </summary>
-    public void DeleteRange(byte[]? from = null, byte[]? to = null)
+    public void DeleteRange(byte[]? from = null, byte[]? to = null) => Write(CollectDeletes(from, to));
+
+    // Collects the keys under a read lock so the scan doesn't block writers.
+    private WriteBatch CollectDeletes(byte[]? from, byte[]? to)
     {
-        // Phase 1: collect keys under a read lock so the scan doesn't block writers.
         _lock.EnterReadLock();
         List<byte[]> keys;
         try { keys = CollectScan(from, to).Select(e => e.key).ToList(); }
         finally { _lock.ExitReadLock(); }
 
-        if (keys.Count == 0) return;
-
-        // Phase 2: write all tombstones atomically.
         var batch = new WriteBatch();
         foreach (var key in keys) batch.Delete(key);
-        Write(batch);
+        return batch;
     }
 
     /// <summary>
@@ -264,14 +263,14 @@ public sealed class PithosDb : IDisposable
     /// between the read and the conditional write.
     /// </para>
     /// </summary>
-    public bool CompareAndSwap(byte[] key, byte[]? expectedValue, byte[] newValue)
-    {
-        var stored = _options.EnableTtl ? ValueCodec.Encode(newValue) : newValue;
-        return _writes.Submit(new WriteRequest([(WalEntryType.Put, key, stored)])
+    public bool CompareAndSwap(byte[] key, byte[]? expectedValue, byte[] newValue) =>
+        _writes.Submit(CompareAndSwapRequest(key, expectedValue, newValue));
+
+    private WriteRequest CompareAndSwapRequest(byte[] key, byte[]? expectedValue, byte[] newValue) =>
+        new([(WalEntryType.Put, key, _options.EnableTtl ? ValueCodec.Encode(newValue) : newValue)])
         {
             Condition = pending => BytesEqual(ReadCurrentValue(key, pending), expectedValue),
-        });
-    }
+        };
 
     // Reads the decoded user value for 'key', checking 'pending' (writes not yet in the MemTable)
     // first. Must only be called while the caller already holds _lock (read or write).
@@ -721,12 +720,15 @@ public sealed class PithosDb : IDisposable
 
     // Validates the read set and applies the write batch atomically.
     // Returns false (without applying any writes) if a conflict is detected.
-    internal bool TryCommitTransaction(
-        Snapshot snapshot,
-        IReadOnlyCollection<byte[]> readKeys,
-        WriteBatch batch)
-    {
-        return _writes.Submit(new WriteRequest(Encode(batch))
+    internal bool TryCommitTransaction(Snapshot snapshot, IReadOnlyCollection<byte[]> readKeys, WriteBatch batch) =>
+        _writes.Submit(CommitRequest(snapshot, readKeys, batch));
+
+    internal Task<bool> TryCommitTransactionAsync(Snapshot snapshot, IReadOnlyCollection<byte[]> readKeys,
+        WriteBatch batch, CancellationToken cancellationToken) =>
+        SubmitAsync(() => CommitRequest(snapshot, readKeys, batch), cancellationToken);
+
+    private WriteRequest CommitRequest(Snapshot snapshot, IReadOnlyCollection<byte[]> readKeys, WriteBatch batch) =>
+        new(Encode(batch))
         {
             Condition = pending =>
             {
@@ -737,8 +739,7 @@ public sealed class PithosDb : IDisposable
                 }
                 return true;
             },
-        });
-    }
+        };
 
     // ── Snapshot ──────────────────────────────────────────────────────────────
 
@@ -802,16 +803,26 @@ public sealed class PithosDb : IDisposable
 
     // ── Async API ──────────────────────────────────────────────────────────────
     //
-    // ReaderWriterLockSlim has thread affinity and cannot span an await, so each
-    // async method offloads its synchronous counterpart to the thread pool via
-    // Task.Run. This frees the caller's thread while WAL writes and SSTable reads
-    // are in progress — the primary value for ASP.NET and other async-first hosts.
+    // Writes join the write queue and return a task that completes once their group has been
+    // committed, so no thread is held while they wait and calls made without awaiting each one
+    // share a WAL flush. They are applied in the order the methods were called.
+    //
+    // ReaderWriterLockSlim has thread affinity and cannot span an await, so reads offload their
+    // synchronous counterpart to the thread pool via Task.Run instead.
+
+    // Cancellation only applies before the write is queued. Bad arguments fail the task.
+    private Task<bool> SubmitAsync(Func<WriteRequest> createRequest, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<bool>(cancellationToken);
+        try { return _writes.SubmitAsync(createRequest()); }
+        catch (Exception ex) { return Task.FromException<bool>(ex); }
+    }
 
     /// <summary>
     /// Asynchronously inserts or updates <paramref name="key"/> with <paramref name="value"/>.
     /// </summary>
     public Task PutAsync(byte[] key, byte[] value, CancellationToken cancellationToken = default)
-        => Task.Run(() => Put(key, value), cancellationToken);
+        => SubmitAsync(() => PutRequest(key, value), cancellationToken);
 
     /// <summary>
     /// Asynchronously inserts or updates <paramref name="key"/> with <paramref name="value"/>,
@@ -819,7 +830,7 @@ public sealed class PithosDb : IDisposable
     /// Requires <see cref="PithosOptions.EnableTtl"/> to be <see langword="true"/>.
     /// </summary>
     public Task PutAsync(byte[] key, byte[] value, TimeSpan ttl, CancellationToken cancellationToken = default)
-        => Task.Run(() => Put(key, value, ttl), cancellationToken);
+        => SubmitAsync(() => PutRequest(key, value, ttl), cancellationToken);
 
     /// <summary>
     /// Asynchronously looks up <paramref name="key"/>. Returns the value, or
@@ -833,14 +844,17 @@ public sealed class PithosDb : IDisposable
     /// Asynchronously deletes <paramref name="key"/> by writing a tombstone.
     /// </summary>
     public Task DeleteAsync(byte[] key, CancellationToken cancellationToken = default)
-        => Task.Run(() => Delete(key), cancellationToken);
+        => SubmitAsync(() => DeleteRequest(key), cancellationToken);
 
     /// <summary>
     /// Asynchronously deletes all live keys in the inclusive range
     /// [<paramref name="from"/>, <paramref name="to"/>].
     /// </summary>
-    public Task DeleteRangeAsync(byte[]? from = null, byte[]? to = null, CancellationToken cancellationToken = default)
-        => Task.Run(() => DeleteRange(from, to), cancellationToken);
+    public async Task DeleteRangeAsync(byte[]? from = null, byte[]? to = null, CancellationToken cancellationToken = default)
+    {
+        var batch = await Task.Run(() => CollectDeletes(from, to), cancellationToken).ConfigureAwait(false);
+        await WriteAsync(batch, cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Asynchronously performs a compare-and-swap on <paramref name="key"/>.
@@ -848,13 +862,15 @@ public sealed class PithosDb : IDisposable
     /// </summary>
     public Task<bool> CompareAndSwapAsync(byte[] key, byte[]? expectedValue, byte[] newValue,
         CancellationToken cancellationToken = default)
-        => Task.Run(() => CompareAndSwap(key, expectedValue, newValue), cancellationToken);
+        => SubmitAsync(() => CompareAndSwapRequest(key, expectedValue, newValue), cancellationToken);
 
     /// <summary>
     /// Asynchronously applies all operations in <paramref name="batch"/> atomically.
     /// </summary>
     public Task WriteAsync(WriteBatch batch, CancellationToken cancellationToken = default)
-        => Task.Run(() => Write(batch), cancellationToken);
+        => batch.Operations.Count == 0
+            ? Task.CompletedTask
+            : SubmitAsync(() => new WriteRequest(Encode(batch)), cancellationToken);
 
     /// <summary>
     /// Asynchronously returns all live key-value pairs whose keys begin with
@@ -912,12 +928,15 @@ public sealed class PithosDb : IDisposable
     }
 
     /// <summary>
-    /// Stops the background compaction thread, flushes and closes the WAL,
+    /// Waits for writes already queued to commit and refuses new ones, then stops the
+    /// background compaction thread, flushes and closes the WAL,
     /// disposes all cached SSTable readers, then disposes the lock.
     /// Any compaction already in progress is allowed to finish before returning.
     /// </summary>
     public void Dispose()
     {
+        _writes.Close();
+
         // Signal the background thread to stop. If it is mid-compaction it will
         // finish the current job before seeing the cancellation.
         _compactionCts.Cancel();

@@ -208,4 +208,152 @@ public class GroupCommitTests : IDisposable
         Assert.Equal(threads * perThread, BitConverter.ToInt32(total!));
         for (int i = 0; i < threads * perThread; i++) Assert.True(reopened.KeyExists(K(i)), $"key {i} missing");
     }
+
+    // ── Async writes ──────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task AsyncWritesFromOneThread_ShareAFlushAndKeepTheirOrder()
+    {
+        using var db = Open();
+        var first = await PauseFirstFlush(db);
+
+        // Returning from these calls at all shows that they don't block on the paused flush.
+        var writes = new List<Task>();
+        for (int i = 1; i <= 1000; i++)
+        {
+            writes.Add(db.PutAsync(K(i), V(i)));
+            writes.Add(db.PutAsync(K(-1), V(i)));
+        }
+        var delete = db.DeleteAsync(K(1));
+        var swap = db.CompareAndSwapAsync(K(-1), V(1000), V(7));
+        var staleSwap = db.CompareAndSwapAsync(K(-1), V(1000), V(8));
+        Assert.Equal(2003, db.QueuedWrites);
+        Assert.DoesNotContain(writes, w => w.IsCompleted);
+
+        _releaseFirstFlush.Set();
+        await first.WaitAsync(Timeout);
+        await Task.WhenAll(writes).WaitAsync(Timeout);
+        await delete.WaitAsync(Timeout);
+        Assert.True(await swap.WaitAsync(Timeout));
+        Assert.False(await staleSwap.WaitAsync(Timeout));
+        Assert.Equal(2, _flushes);
+        Assert.False(db.KeyExists(K(1)));
+        Assert.True(db.TryGet(K(-1), out var last));
+        Assert.Equal(V(7), last);
+    }
+
+    [Fact]
+    public async Task FailedFlush_FailsAsyncWrites()
+    {
+        using var db = Open();
+        var first = await PauseFirstFlush(db, n => { if (n == 2) throw new IOException("disk gone"); });
+        var writes = Enumerable.Range(1, 5).Select(i => db.PutAsync(K(i), V(i))).ToArray();
+
+        _releaseFirstFlush.Set();
+        await first.WaitAsync(Timeout);
+        foreach (var write in writes)
+            await Assert.ThrowsAsync<IOException>(() => write.WaitAsync(Timeout));
+        Assert.False(db.KeyExists(K(1)));
+    }
+
+    [Fact]
+    public async Task ConflictingAsyncCommits_OnlyOneSucceeds()
+    {
+        using var db = Open();
+        db.Put(K(99), V(1));
+        var first = await PauseFirstFlush(db);
+        var commits = Enumerable.Range(1, 5).Select(i =>
+        {
+            var tx = db.BeginTransaction();
+            tx.TryGet(K(99), out _);
+            tx.Put(K(99), V(100 + i));
+            return tx.CommitAsync();
+        }).ToArray();
+
+        _releaseFirstFlush.Set();
+        await first.WaitAsync(Timeout);
+        await commits[0].WaitAsync(Timeout);
+        foreach (var commit in commits.Skip(1))
+            await Assert.ThrowsAsync<TransactionConflictException>(() => commit.WaitAsync(Timeout));
+    }
+
+    [Fact]
+    public async Task LargeAsyncBacklog_IsSplitIntoSeveralGroups()
+    {
+        using var db = Open();
+        var first = await PauseFirstFlush(db);
+        // Three of these fit under the 1 MB group limit, so nine need three groups.
+        var writes = Enumerable.Range(1, 9).Select(i => db.PutAsync(K(i), new byte[300 * 1024])).ToList();
+        writes.Add(db.PutAsync(K(10), new byte[2 * 1024 * 1024])); // over the limit by itself
+        var blocking = PutOnThread(db, 11);                        // waits through several groups
+        WaitForQueue(db, 11);
+
+        _releaseFirstFlush.Set();
+        await first.WaitAsync(Timeout);
+        await Task.WhenAll(writes).WaitAsync(Timeout);
+        await blocking.WaitAsync(Timeout);
+        Assert.Equal(1 + 3 + 1 + 1, _flushes);
+        for (int i = 0; i <= 11; i++) Assert.True(db.KeyExists(K(i)), $"key {i} missing");
+    }
+
+    [Fact]
+    public async Task Dispose_CommitsQueuedWritesAndRefusesNewOnes()
+    {
+        var db = Open();
+        var first = await PauseFirstFlush(db);
+        var writes = Enumerable.Range(1, 100).Select(i => db.PutAsync(K(i), V(i))).ToArray();
+        var dispose = OnThread(() => { db.Dispose(); return true; });
+
+        Assert.True(SpinWait.SpinUntil(() => db.PutAsync(K(500), V(500)).IsFaulted, Timeout));
+        Assert.False(dispose.IsCompleted);
+        _releaseFirstFlush.Set();
+        await first.WaitAsync(Timeout);
+        await dispose.WaitAsync(Timeout);
+        await Task.WhenAll(writes).WaitAsync(Timeout);
+        Assert.Throws<ObjectDisposedException>(() => db.Put(K(501), V(501)));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => db.PutAsync(K(501), V(501)));
+
+        using var reopened = Open();
+        for (int i = 0; i <= 100; i++) Assert.True(reopened.KeyExists(K(i)), $"key {i} missing");
+        Assert.False(reopened.KeyExists(K(501)));
+    }
+
+    [Fact]
+    public async Task CancelledToken_DoesNotWrite()
+    {
+        using var db = Open();
+        var cancelled = new CancellationToken(canceled: true);
+        await Assert.ThrowsAsync<TaskCanceledException>(() => db.PutAsync(K(1), V(1), cancelled));
+
+        using var tx = db.BeginTransaction();
+        tx.Put(K(1), V(1));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tx.CommitAsync(cancelled));
+        Assert.False(db.KeyExists(K(1)));
+        await tx.CommitAsync(); // still usable after a cancelled attempt
+        Assert.True(db.KeyExists(K(1)));
+    }
+
+    [Fact]
+    public async Task MixedBlockingAndAsyncWriters_AllComplete()
+    {
+        var opts = new PithosOptions { MemTableSizeThreshold = 4096 };
+        using var db = new PithosDb(_dir, opts);
+        var blocking = Enumerable.Range(0, 4).Select(t => OnThread(() =>
+        {
+            for (int i = 0; i < 1000; i++) db.Put(K(t * 1000 + i), V(i));
+            return true;
+        }));
+        var async = Enumerable.Range(4, 4).Select(async t =>
+        {
+            for (int i = 0; i < 1000; i++)
+            {
+                var write = db.PutAsync(K(t * 1000 + i), V(i));
+                if (i % 7 == 0) await write;
+            }
+            await db.PutAsync(K(t * 1000), V(0));
+            return true;
+        });
+        await Task.WhenAll(blocking.Concat(async)).WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.Equal(8000, db.Scan().Count());
+    }
 }

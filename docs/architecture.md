@@ -25,8 +25,8 @@ PithosDB is an embedded key-value store built on an [LSM-tree](https://en.wikipe
 All public operations are thread-safe via a single `ReaderWriterLockSlim` and a write queue:
 
 - **Reads** (`TryGet`, `Scan`) acquire a shared read lock — multiple readers proceed concurrently.
-- **Writes** (`Put`, `Delete`, `Write`, compare-and-swap, transaction commits) go through a queue (`Core/WriteQueue.cs`). One writer at a time acts as leader: it logs every queued write, flushes the log once, then takes the exclusive write lock to apply them. Readers are blocked while writes are applied and during a MemTable flush, but not while the log is flushed.
-- **Async API** — `ReaderWriterLockSlim` has thread affinity and cannot span an `await`. Each async method offloads its synchronous counterpart to the thread pool via `Task.Run`, freeing the caller's thread during WAL writes and SSTable reads.
+- **Writes** (`Put`, `Delete`, `Write`, compare-and-swap, transaction commits) go through a queue (`Core/WriteQueue.cs`). One thread at a time acts as leader: it logs the queued writes (up to 1 MB per group), flushes the log once, then takes the exclusive write lock to apply them. Readers are blocked while writes are applied and during a MemTable flush, but not while the log is flushed.
+- **Async API** — async writes join the same queue and return a task that completes when their group is committed. No thread is held while they wait, so one thread can have many writes in flight, and they are applied in the order they were called. `ReaderWriterLockSlim` has thread affinity and cannot span an `await`, so async reads offload to the thread pool via `Task.Run` instead.
 
 ---
 
@@ -68,7 +68,7 @@ In `Fsync` mode, new SSTables and the manifest are fsynced as well, before the o
 
 If an fsync of the log fails, the database refuses further writes until it is reopened, because the operating system may already have discarded the unwritten data.
 
-**Group commit:** writers that arrive while a log flush is running wait in the queue and share the next flush. In `Fsync` mode, concurrent writers therefore share one fsync instead of paying for one each. A lone writer never waits for others to join. Writes become visible to readers only after their flush succeeds. If it fails, every write in the group fails.
+**Group commit:** writers that arrive while a log flush is running wait in the queue and share the next flush. In `Fsync` mode, concurrent writers therefore share one fsync instead of paying for one each. A lone writer never waits for others to join. On a single thread, starting several async writes before awaiting them has the same effect. Writes become visible to readers only after their flush succeeds. If it fails, every write in the group fails.
 
 **Flush order:** the new SSTable is written first, then the manifest, and only then is the log deleted. A crash at any point leaves either the log or a listed SSTable holding the data.
 
