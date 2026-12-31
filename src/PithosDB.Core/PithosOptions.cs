@@ -8,24 +8,29 @@ namespace PithosDB.Core;
 public enum WalSyncMode
 {
     /// <summary>
-    /// Flush to the OS write buffer after every WAL record (default). Protects
-    /// against .NET process crash; data is safe as soon as the write returns.
+    /// Hand every WAL record to the OS page cache before the write returns (default), without
+    /// forcing it to the drive. Completed writes survive an application crash, but recent ones
+    /// can be lost in an OS crash or power loss. Use <see cref="Fsync"/> to survive those too.
     /// </summary>
-    Full,
+    PageCache = 0,
+
+    /// <summary>Former name of <see cref="PageCache"/>. This mode has never used fsync.</summary>
+    [Obsolete("Renamed to PageCache, because this mode does not fsync. Use Fsync to survive power loss.")]
+    Full = PageCache,
 
     /// <summary>
     /// Flush on a background timer every <see cref="PithosOptions.WalSyncIntervalMs"/>
     /// milliseconds. A process crash can lose at most one interval's worth of writes.
     /// Substantially higher write throughput for workloads with many small writes.
     /// </summary>
-    Periodic,
+    Periodic = 1,
 
     /// <summary>
     /// Never flush explicitly; the OS decides when to write buffered data to disk.
     /// Maximum throughput; a process or OS crash may lose an unbounded number of
     /// recent writes. Appropriate for caches or ephemeral data.
     /// </summary>
-    None,
+    None = 2,
 
     /// <summary>
     /// Force every WAL record to the drive (fsync) before the write returns, so completed
@@ -33,7 +38,7 @@ public enum WalSyncMode
     /// requests. SSTables and the manifest are fsynced too. Much slower per write; use
     /// <see cref="WriteBatch"/> to cover many writes with one fsync.
     /// </summary>
-    Fsync,
+    Fsync = 3,
 }
 
 /// <summary>SSTable block compression algorithm.</summary>
@@ -151,11 +156,11 @@ public sealed class PithosOptions
 
     /// <summary>
     /// Controls when WAL records are flushed, and whether they are forced to the drive.
-    /// Default: <see cref="WalSyncMode.Full"/> (flush to the OS after every write).
+    /// Default: <see cref="WalSyncMode.PageCache"/> (flush to the OS after every write).
     /// Use <see cref="WalSyncMode.Fsync"/> to survive power loss.
     /// Ignored when <see cref="InMemory"/> is <see langword="true"/>.
     /// </summary>
-    public WalSyncMode WalSyncMode { get; init; } = WalSyncMode.Full;
+    public WalSyncMode WalSyncMode { get; init; } = WalSyncMode.PageCache;
 
     /// <summary>
     /// Flush interval in milliseconds used when <see cref="WalSyncMode"/> is

@@ -12,19 +12,19 @@ public class WalSyncModeTests : IDisposable
     private static byte[] K(int i) => BitConverter.GetBytes(i);
     private static byte[] V(int i) => BitConverter.GetBytes(i * 10);
 
-    // ── Default / Full mode ───────────────────────────────────────────────
+    // ── Default / PageCache mode ───────────────────────────────────────────────
 
     [Fact]
-    public void WalSync_Default_IsFull()
+    public void WalSync_Default_IsPageCache()
     {
         var opts = new PithosOptions();
-        Assert.Equal(WalSyncMode.Full, opts.WalSyncMode);
+        Assert.Equal(WalSyncMode.PageCache, opts.WalSyncMode);
     }
 
     [Fact]
-    public void WalSync_Full_WritesRecoverAfterReopen()
+    public void WalSync_PageCache_WritesRecoverAfterReopen()
     {
-        var opts = new PithosOptions { WalSyncMode = WalSyncMode.Full };
+        var opts = new PithosOptions { WalSyncMode = WalSyncMode.PageCache };
         using (var db = new PithosDb(_dir, opts))
         {
             for (int i = 0; i < 10; i++) db.Put(K(i), V(i));
@@ -36,6 +36,14 @@ public class WalSyncModeTests : IDisposable
             Assert.True(db2.TryGet(K(i), out var v));
             Assert.Equal(V(i), v);
         }
+    }
+
+    [Fact]
+    public void WalSync_Full_IsAliasForPageCache()
+    {
+#pragma warning disable CS0618 // the obsolete name must keep working
+        Assert.Equal(WalSyncMode.PageCache, WalSyncMode.Full);
+#pragma warning restore CS0618
     }
 
     // ── Fsync mode ────────────────────────────────────────────────────────
@@ -187,10 +195,10 @@ public class WalSyncModeTests : IDisposable
     }
 
     [Fact]
-    public void WalSync_Full_IntervalIgnored()
+    public void WalSync_PageCache_IntervalIgnored()
     {
         // WalSyncIntervalMs is only validated for Periodic mode — other modes ignore it.
-        var opts = new PithosOptions { WalSyncMode = WalSyncMode.Full, WalSyncIntervalMs = 0 };
+        var opts = new PithosOptions { WalSyncMode = WalSyncMode.PageCache, WalSyncIntervalMs = 0 };
         using var db = new PithosDb(_dir, opts);
         db.Put(K(0), V(0));
         Assert.True(db.TryGet(K(0), out _));
@@ -208,7 +216,7 @@ public class WalSyncModeTests : IDisposable
     // ── All modes round-trip ──────────────────────────────────────────────
 
     [Theory]
-    [InlineData(WalSyncMode.Full)]
+    [InlineData(WalSyncMode.PageCache)]
     [InlineData(WalSyncMode.Periodic)]
     [InlineData(WalSyncMode.None)]
     public void WalSync_AllModes_PutGetDelete(WalSyncMode mode)

@@ -57,9 +57,9 @@ An append-only `FileStream` opened in `FileMode.Append`. Each record is serializ
 
 The log file is deleted and recreated after every successful MemTable flush to SSTable. This keeps the WAL small: it only ever needs to cover the unflushed MemTable.
 
-**Durability:** `WalSyncMode` sets how far a write gets before the call returns. The default, `Full`, hands it to the operating system but does not force it to the drive. `Fsync` does both:
+**Durability:** `WalSyncMode` sets how far a write gets before the call returns. The default, `PageCache`, hands it to the operating system but does not force it to the drive. `Fsync` does both:
 
-| Failure | `Fsync` | `Full` (default) | `Periodic` | `None` |
+| Failure | `Fsync` | `PageCache` (default) | `Periodic` | `None` |
 |---|---|---|---|---|
 | Application crashes | Completed writes survive | Completed writes survive | Can lose up to one interval of writes | Can lose recent writes |
 | OS crash or power loss | Completed writes survive | Can lose recent writes | Can lose recent writes | Can lose recent writes |
