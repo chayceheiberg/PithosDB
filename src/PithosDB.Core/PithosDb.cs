@@ -761,7 +761,7 @@ public sealed class PithosDb : IDisposable
     //
     // ReaderWriterLockSlim has thread affinity and cannot span an await, so each
     // async method offloads its synchronous counterpart to the thread pool via
-    // Task.Run. This frees the caller's thread while WAL fsyncs and SSTable reads
+    // Task.Run. This frees the caller's thread while WAL writes and SSTable reads
     // are in progress — the primary value for ASP.NET and other async-first hosts.
 
     /// <summary>

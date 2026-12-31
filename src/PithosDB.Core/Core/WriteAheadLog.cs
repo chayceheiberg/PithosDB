@@ -58,7 +58,7 @@ public sealed class WriteAheadLog : IDisposable
     }
 
     /// <summary>
-    /// Appends a CRC32-guarded PUT record and flushes to disk.
+    /// Appends a CRC32-guarded PUT record and, in <see cref="WalSyncMode.Full"/>, flushes it to the OS.
     /// Format: <c>[Put(1)][keyLen(4)][key][valLen(4)][value][CRC32(4)]</c>
     /// </summary>
     public void AppendPut(byte[] key, byte[] value)
@@ -76,7 +76,7 @@ public sealed class WriteAheadLog : IDisposable
     }
 
     /// <summary>
-    /// Appends a CRC32-guarded DELETE record and flushes to disk.
+    /// Appends a CRC32-guarded DELETE record and, in <see cref="WalSyncMode.Full"/>, flushes it to the OS.
     /// Format: <c>[Delete(1)][keyLen(4)][key][CRC32(4)]</c>
     /// </summary>
     public void AppendDelete(byte[] key)
@@ -93,7 +93,7 @@ public sealed class WriteAheadLog : IDisposable
 
     /// <summary>
     /// Appends a BATCH record containing all <paramref name="operations"/> in a single
-    /// CRC32-guarded write, then flushes to disk.
+    /// CRC32-guarded write, then flushes to the OS in <see cref="WalSyncMode.Full"/>.
     /// Format: <c>[Batch(1)][payloadLen(4)][payload][CRC32(4)]</c> — CRC covers payload only.
     /// On replay, a missing or mismatched CRC causes the record (and all subsequent records)
     /// to be silently dropped, preserving atomicity.
