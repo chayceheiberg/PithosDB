@@ -32,6 +32,15 @@ public sealed class PithosDb : IDisposable
     private MemTable _memTable = new();
     private WriteAheadLog? _wal;
 
+    // Every write goes through this queue. Only the current leader touches the WAL or changes the
+    // MemTable, and it takes _lock only to apply a group, so readers don't wait for the WAL flush.
+    private readonly WriteQueue _writes;
+
+    // Test hook, called on the leader's thread just before each WAL flush.
+    internal Action? BeforeWalFlush { get; set; }
+
+    internal int QueuedWrites => _writes.PendingCount;
+
     /// <summary>
     /// Opens or creates a database in <paramref name="directory"/>. Any unflushed
     /// WAL entries are replayed and existing SSTable files are recovered into the
@@ -46,6 +55,7 @@ public sealed class PithosDb : IDisposable
         _options = options ?? PithosOptions.Default;
         _options.Validate();
         _directory = directory;
+        _writes = new WriteQueue(CommitGroup);
         if (!_options.InMemory)
             Directory.CreateDirectory(directory);
         _blockCache = _options.BlockCacheSizeBytes > 0
@@ -84,14 +94,7 @@ public sealed class PithosDb : IDisposable
     public void Put(byte[] key, byte[] value)
     {
         var stored = _options.EnableTtl ? ValueCodec.Encode(value) : value;
-        _lock.EnterWriteLock();
-        try
-        {
-            _wal?.AppendPut(key, stored);
-            _memTable.Put(key, stored);
-            MaybeFlushMemTable();
-        }
-        finally { _lock.ExitWriteLock(); }
+        _writes.Submit(new WriteRequest([(WalEntryType.Put, key, stored)]));
     }
 
     /// <summary>
@@ -110,14 +113,7 @@ public sealed class PithosDb : IDisposable
                 "TTL writes require PithosOptions.EnableTtl = true.");
 
         var stored = ValueCodec.EncodeWithExpiry(value, DateTimeOffset.UtcNow.Add(ttl));
-        _lock.EnterWriteLock();
-        try
-        {
-            _wal?.AppendPut(key, stored);
-            _memTable.Put(key, stored);
-            MaybeFlushMemTable();
-        }
-        finally { _lock.ExitWriteLock(); }
+        _writes.Submit(new WriteRequest([(WalEntryType.Put, key, stored)]));
     }
 
     /// <summary>
@@ -128,17 +124,11 @@ public sealed class PithosDb : IDisposable
     public void Write(WriteBatch batch)
     {
         if (batch.Operations.Count == 0) return;
-        _lock.EnterWriteLock();
-        try { ApplyBatch(batch); }
-        finally { _lock.ExitWriteLock(); }
+        _writes.Submit(new WriteRequest(Encode(batch)));
     }
 
-    // Encodes, WAL-appends, and MemTable-applies a batch. Caller must hold the write lock.
-    private void ApplyBatch(WriteBatch batch)
-    {
-        if (batch.Operations.Count == 0) return;
-
-        var encoded = batch.Operations
+    private List<(WalEntryType Type, byte[] Key, byte[]? Value)> Encode(WriteBatch batch) =>
+        batch.Operations
             .Select(op =>
             {
                 if (op.Type != WalEntryType.Put) return (op.Type, op.Key, op.Value);
@@ -155,13 +145,75 @@ public sealed class PithosDb : IDisposable
             })
             .ToList();
 
-        _wal?.AppendBatch(encoded);
-        foreach (var (type, key, value) in encoded)
+    // Logs a group of writes with one WAL flush, then applies them. Runs on the leader's thread, one
+    // group at a time. Nothing becomes visible to readers until the whole group has been flushed.
+    private void CommitGroup(List<WriteRequest> group)
+    {
+        var accepted = group.Exists(r => r.Condition is not null) ? CheckConditions(group) : group;
+        if (accepted.Count == 0) return;
+
+        if (_wal is not null)
         {
-            if (type == WalEntryType.Put) _memTable.Put(key, value!);
-            else _memTable.Delete(key);
+            try
+            {
+                foreach (var request in accepted) _wal.Append(request.Operations);
+                _wal.Flush(BeforeWalFlush);
+            }
+            catch (Exception ex)
+            {
+                foreach (var request in accepted) request.Error = ex;
+                return;
+            }
         }
-        MaybeFlushMemTable();
+
+        _lock.EnterWriteLock();
+        try
+        {
+            foreach (var request in accepted)
+            {
+                foreach (var (type, key, value) in request.Operations)
+                {
+                    if (type == WalEntryType.Put) _memTable.Put(key, value!);
+                    else _memTable.Delete(key);
+                }
+                request.Applied = true;
+            }
+
+            // The writes are already logged and applied, so a failed MemTable flush is reported
+            // once, to the last writer in the group, rather than to everyone.
+            try { MaybeFlushMemTable(); }
+            catch (Exception ex) { accepted[^1].Error = ex; }
+        }
+        finally { _lock.ExitWriteLock(); }
+    }
+
+    // Runs each request's condition in order, as if the requests ahead of it were already applied.
+    // The answers stay valid until the group is applied, because only the leader changes data.
+    private List<WriteRequest> CheckConditions(List<WriteRequest> group)
+    {
+        var accepted = new List<WriteRequest>(group.Count);
+        var pending = new Dictionary<byte[], byte[]?>(ByteArrayComparer.Instance);
+
+        _lock.EnterReadLock();
+        try
+        {
+            foreach (var request in group)
+            {
+                try
+                {
+                    if (request.Condition?.Invoke(pending) == false) continue;
+                }
+                catch (Exception ex) { request.Error = ex; continue; }
+
+                // A read-only transaction has nothing to log.
+                if (request.Operations.Count == 0) { request.Applied = true; continue; }
+
+                foreach (var (_, key, value) in request.Operations) pending[key] = value;
+                accepted.Add(request);
+            }
+        }
+        finally { _lock.ExitReadLock(); }
+        return accepted;
     }
 
     /// <summary>
@@ -172,14 +224,7 @@ public sealed class PithosDb : IDisposable
     /// </summary>
     public void Delete(byte[] key)
     {
-        _lock.EnterWriteLock();
-        try
-        {
-            _wal?.AppendDelete(key);
-            _memTable.Delete(key);
-            MaybeFlushMemTable();
-        }
-        finally { _lock.ExitWriteLock(); }
+        _writes.Submit(new WriteRequest([(WalEntryType.Delete, key, null)]));
     }
 
     /// <summary>
@@ -215,33 +260,25 @@ public sealed class PithosDb : IDisposable
     /// that does not exist or has been deleted — useful for "insert if absent" semantics.
     /// </para>
     /// <para>
-    /// The read and the conditional write are performed under a single write lock, so no
-    /// concurrent writer can observe an intermediate state.
+    /// Writes are committed in order by one thread at a time, so no other write can slip in
+    /// between the read and the conditional write.
     /// </para>
     /// </summary>
     public bool CompareAndSwap(byte[] key, byte[]? expectedValue, byte[] newValue)
     {
-        _lock.EnterWriteLock();
-        try
+        var stored = _options.EnableTtl ? ValueCodec.Encode(newValue) : newValue;
+        return _writes.Submit(new WriteRequest([(WalEntryType.Put, key, stored)])
         {
-            var current = ReadCurrentValue(key);
-            if (!BytesEqual(current, expectedValue)) return false;
-
-            var stored = _options.EnableTtl ? ValueCodec.Encode(newValue) : newValue;
-            _wal?.AppendPut(key, stored);
-            _memTable.Put(key, stored);
-            MaybeFlushMemTable();
-            return true;
-        }
-        finally { _lock.ExitWriteLock(); }
+            Condition = pending => BytesEqual(ReadCurrentValue(key, pending), expectedValue),
+        });
     }
 
-    // Reads the decoded user value for 'key' without acquiring any lock.
-    // Must only be called while the caller already holds _lock (read or write).
-    private byte[]? ReadCurrentValue(byte[] key)
+    // Reads the decoded user value for 'key', checking 'pending' (writes not yet in the MemTable)
+    // first. Must only be called while the caller already holds _lock (read or write).
+    private byte[]? ReadCurrentValue(byte[] key, Dictionary<byte[], byte[]?> pending)
     {
         byte[]? raw;
-        if (_memTable.TryGet(key, out raw))
+        if (pending.TryGetValue(key, out raw) || _memTable.TryGet(key, out raw))
         {
             if (raw is null) return null; // tombstone
             return DecodeAndFilter(key, raw, out var v) ? v : null;
@@ -682,26 +719,25 @@ public sealed class PithosDb : IDisposable
     /// </summary>
     public Transaction BeginTransaction() => new Transaction(this, GetSnapshot());
 
-    // Validates the read set and applies the write batch atomically under the write lock.
+    // Validates the read set and applies the write batch atomically.
     // Returns false (without applying any writes) if a conflict is detected.
     internal bool TryCommitTransaction(
         Snapshot snapshot,
         IReadOnlyCollection<byte[]> readKeys,
         WriteBatch batch)
     {
-        _lock.EnterWriteLock();
-        try
+        return _writes.Submit(new WriteRequest(Encode(batch))
         {
-            foreach (var key in readKeys)
+            Condition = pending =>
             {
-                var current = ReadCurrentValue(key);
-                snapshot.TryGet(key, out var snapVal);
-                if (!BytesEqual(current, snapVal)) return false;
-            }
-            ApplyBatch(batch);
-            return true;
-        }
-        finally { _lock.ExitWriteLock(); }
+                foreach (var key in readKeys)
+                {
+                    snapshot.TryGet(key, out var snapVal);
+                    if (!BytesEqual(ReadCurrentValue(key, pending), snapVal)) return false;
+                }
+                return true;
+            },
+        });
     }
 
     // ── Snapshot ──────────────────────────────────────────────────────────────

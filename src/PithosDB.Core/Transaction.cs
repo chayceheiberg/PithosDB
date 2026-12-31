@@ -9,7 +9,7 @@ namespace PithosDB.Core;
 /// <para>
 /// Concurrency model: <em>optimistic</em>. No locks are held between
 /// <see cref="PithosDb.BeginTransaction"/> and <see cref="Commit"/>. At commit time the
-/// engine acquires the write lock once, validates that every key in the read set is
+/// engine validates that every key in the read set is
 /// unchanged since the snapshot was taken, then atomically applies the write buffer.
 /// If any read key was modified by a concurrent writer, <see cref="Commit"/> throws
 /// <see cref="TransactionConflictException"/> and the transaction is finalized; begin a
