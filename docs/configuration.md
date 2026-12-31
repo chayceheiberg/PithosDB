@@ -32,7 +32,7 @@ using var db = new PithosDb("path/to/data-directory", new PithosOptions
 ## Choosing values
 
 - **Write-heavy workloads:** raise `MemTableSizeThreshold` so flushes and compactions happen less often. The cost is more memory and a longer log replay after a crash.
-- **Surviving power loss:** set `WalSyncMode` to `Fsync`. Every write then waits for the drive, so group writes into a `WriteBatch`, which needs only one fsync.
+- **Surviving power loss:** set `WalSyncMode` to `Fsync`. Every write then waits for the drive. Concurrent writes share fsyncs automatically, whether they come from several threads or from async calls you haven't awaited yet. Otherwise use a `WriteBatch`, which needs only one fsync.
 - **Read-heavy workloads:** raise `BlockCacheSizeBytes`. Use `S3Fifo` if reads include large scans or a few very hot keys, since scans then don't push hot blocks out of the cache.
 - **Disk space:** enable `Lz4` compression. In the [benchmarks](benchmarks.md) it adds about 3% to uncached read latency.
 - **Many missing-key lookups:** lower `BloomFilterFalsePositiveRate` so fewer lookups touch disk.

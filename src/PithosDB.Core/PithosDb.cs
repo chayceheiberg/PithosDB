@@ -32,6 +32,15 @@ public sealed class PithosDb : IDisposable
     private MemTable _memTable = new();
     private WriteAheadLog? _wal;
 
+    // Every write goes through this queue. Only the current leader touches the WAL or changes the
+    // MemTable, and it takes _lock only to apply a group, so readers don't wait for the WAL flush.
+    private readonly WriteQueue _writes;
+
+    // Test hook, called on the leader's thread just before each WAL flush.
+    internal Action? BeforeWalFlush { get; set; }
+
+    internal int QueuedWrites => _writes.PendingCount;
+
     /// <summary>
     /// Opens or creates a database in <paramref name="directory"/>. Any unflushed
     /// WAL entries are replayed and existing SSTable files are recovered into the
@@ -46,6 +55,7 @@ public sealed class PithosDb : IDisposable
         _options = options ?? PithosOptions.Default;
         _options.Validate();
         _directory = directory;
+        _writes = new WriteQueue(CommitGroup);
         if (!_options.InMemory)
             Directory.CreateDirectory(directory);
         _blockCache = _options.BlockCacheSizeBytes > 0
@@ -81,18 +91,10 @@ public sealed class PithosDb : IDisposable
     /// A MemTable flush (and possible compaction) is triggered when the buffer
     /// exceeds <see cref="PithosOptions.MemTableSizeThreshold"/>.
     /// </summary>
-    public void Put(byte[] key, byte[] value)
-    {
-        var stored = _options.EnableTtl ? ValueCodec.Encode(value) : value;
-        _lock.EnterWriteLock();
-        try
-        {
-            _wal?.AppendPut(key, stored);
-            _memTable.Put(key, stored);
-            MaybeFlushMemTable();
-        }
-        finally { _lock.ExitWriteLock(); }
-    }
+    public void Put(byte[] key, byte[] value) => _writes.Submit(PutRequest(key, value));
+
+    private WriteRequest PutRequest(byte[] key, byte[] value) =>
+        new([(WalEntryType.Put, key, _options.EnableTtl ? ValueCodec.Encode(value) : value)]);
 
     /// <summary>
     /// Inserts or updates <paramref name="key"/> with <paramref name="value"/>, expiring
@@ -103,21 +105,16 @@ public sealed class PithosDb : IDisposable
     /// <exception cref="InvalidOperationException">
     /// Thrown when <see cref="PithosOptions.EnableTtl"/> is <see langword="false"/>.
     /// </exception>
-    public void Put(byte[] key, byte[] value, TimeSpan ttl)
+    public void Put(byte[] key, byte[] value, TimeSpan ttl) => _writes.Submit(PutRequest(key, value, ttl));
+
+    private WriteRequest PutRequest(byte[] key, byte[] value, TimeSpan ttl)
     {
         if (!_options.EnableTtl)
             throw new InvalidOperationException(
                 "TTL writes require PithosOptions.EnableTtl = true.");
 
         var stored = ValueCodec.EncodeWithExpiry(value, DateTimeOffset.UtcNow.Add(ttl));
-        _lock.EnterWriteLock();
-        try
-        {
-            _wal?.AppendPut(key, stored);
-            _memTable.Put(key, stored);
-            MaybeFlushMemTable();
-        }
-        finally { _lock.ExitWriteLock(); }
+        return new WriteRequest([(WalEntryType.Put, key, stored)]);
     }
 
     /// <summary>
@@ -128,17 +125,11 @@ public sealed class PithosDb : IDisposable
     public void Write(WriteBatch batch)
     {
         if (batch.Operations.Count == 0) return;
-        _lock.EnterWriteLock();
-        try { ApplyBatch(batch); }
-        finally { _lock.ExitWriteLock(); }
+        _writes.Submit(new WriteRequest(Encode(batch)));
     }
 
-    // Encodes, WAL-appends, and MemTable-applies a batch. Caller must hold the write lock.
-    private void ApplyBatch(WriteBatch batch)
-    {
-        if (batch.Operations.Count == 0) return;
-
-        var encoded = batch.Operations
+    private List<(WalEntryType Type, byte[] Key, byte[]? Value)> Encode(WriteBatch batch) =>
+        batch.Operations
             .Select(op =>
             {
                 if (op.Type != WalEntryType.Put) return (op.Type, op.Key, op.Value);
@@ -155,13 +146,75 @@ public sealed class PithosDb : IDisposable
             })
             .ToList();
 
-        _wal?.AppendBatch(encoded);
-        foreach (var (type, key, value) in encoded)
+    // Logs a group of writes with one WAL flush, then applies them. Runs on the leader's thread, one
+    // group at a time. Nothing becomes visible to readers until the whole group has been flushed.
+    private void CommitGroup(List<WriteRequest> group)
+    {
+        var accepted = group.Exists(r => r.Condition is not null) ? CheckConditions(group) : group;
+        if (accepted.Count == 0) return;
+
+        if (_wal is not null)
         {
-            if (type == WalEntryType.Put) _memTable.Put(key, value!);
-            else _memTable.Delete(key);
+            try
+            {
+                foreach (var request in accepted) _wal.Append(request.Operations);
+                _wal.Flush(BeforeWalFlush);
+            }
+            catch (Exception ex)
+            {
+                foreach (var request in accepted) request.Error = ex;
+                return;
+            }
         }
-        MaybeFlushMemTable();
+
+        _lock.EnterWriteLock();
+        try
+        {
+            foreach (var request in accepted)
+            {
+                foreach (var (type, key, value) in request.Operations)
+                {
+                    if (type == WalEntryType.Put) _memTable.Put(key, value!);
+                    else _memTable.Delete(key);
+                }
+                request.Applied = true;
+            }
+
+            // The writes are already logged and applied, so a failed MemTable flush is reported
+            // once, to the last writer in the group, rather than to everyone.
+            try { MaybeFlushMemTable(); }
+            catch (Exception ex) { accepted[^1].Error = ex; }
+        }
+        finally { _lock.ExitWriteLock(); }
+    }
+
+    // Runs each request's condition in order, as if the requests ahead of it were already applied.
+    // The answers stay valid until the group is applied, because only the leader changes data.
+    private List<WriteRequest> CheckConditions(List<WriteRequest> group)
+    {
+        var accepted = new List<WriteRequest>(group.Count);
+        var pending = new Dictionary<byte[], byte[]?>(ByteArrayComparer.Instance);
+
+        _lock.EnterReadLock();
+        try
+        {
+            foreach (var request in group)
+            {
+                try
+                {
+                    if (request.Condition?.Invoke(pending) == false) continue;
+                }
+                catch (Exception ex) { request.Error = ex; continue; }
+
+                // A read-only transaction has nothing to log.
+                if (request.Operations.Count == 0) { request.Applied = true; continue; }
+
+                foreach (var (_, key, value) in request.Operations) pending[key] = value;
+                accepted.Add(request);
+            }
+        }
+        finally { _lock.ExitReadLock(); }
+        return accepted;
     }
 
     /// <summary>
@@ -170,17 +223,9 @@ public sealed class PithosDb : IDisposable
     /// until a new value is written. The tombstone is physically removed during
     /// compaction.
     /// </summary>
-    public void Delete(byte[] key)
-    {
-        _lock.EnterWriteLock();
-        try
-        {
-            _wal?.AppendDelete(key);
-            _memTable.Delete(key);
-            MaybeFlushMemTable();
-        }
-        finally { _lock.ExitWriteLock(); }
-    }
+    public void Delete(byte[] key) => _writes.Submit(DeleteRequest(key));
+
+    private static WriteRequest DeleteRequest(byte[] key) => new([(WalEntryType.Delete, key, null)]);
 
     /// <summary>
     /// Deletes all live keys in the inclusive range [<paramref name="from"/>,
@@ -189,20 +234,19 @@ public sealed class PithosDb : IDisposable
     /// omit both to delete every key in the database. Keys inserted concurrently
     /// between the scan and the batch write are not affected.
     /// </summary>
-    public void DeleteRange(byte[]? from = null, byte[]? to = null)
+    public void DeleteRange(byte[]? from = null, byte[]? to = null) => Write(CollectDeletes(from, to));
+
+    // Collects the keys under a read lock so the scan doesn't block writers.
+    private WriteBatch CollectDeletes(byte[]? from, byte[]? to)
     {
-        // Phase 1: collect keys under a read lock so the scan doesn't block writers.
         _lock.EnterReadLock();
         List<byte[]> keys;
         try { keys = CollectScan(from, to).Select(e => e.key).ToList(); }
         finally { _lock.ExitReadLock(); }
 
-        if (keys.Count == 0) return;
-
-        // Phase 2: write all tombstones atomically.
         var batch = new WriteBatch();
         foreach (var key in keys) batch.Delete(key);
-        Write(batch);
+        return batch;
     }
 
     /// <summary>
@@ -215,33 +259,25 @@ public sealed class PithosDb : IDisposable
     /// that does not exist or has been deleted — useful for "insert if absent" semantics.
     /// </para>
     /// <para>
-    /// The read and the conditional write are performed under a single write lock, so no
-    /// concurrent writer can observe an intermediate state.
+    /// Writes are committed in order by one thread at a time, so no other write can slip in
+    /// between the read and the conditional write.
     /// </para>
     /// </summary>
-    public bool CompareAndSwap(byte[] key, byte[]? expectedValue, byte[] newValue)
-    {
-        _lock.EnterWriteLock();
-        try
+    public bool CompareAndSwap(byte[] key, byte[]? expectedValue, byte[] newValue) =>
+        _writes.Submit(CompareAndSwapRequest(key, expectedValue, newValue));
+
+    private WriteRequest CompareAndSwapRequest(byte[] key, byte[]? expectedValue, byte[] newValue) =>
+        new([(WalEntryType.Put, key, _options.EnableTtl ? ValueCodec.Encode(newValue) : newValue)])
         {
-            var current = ReadCurrentValue(key);
-            if (!BytesEqual(current, expectedValue)) return false;
+            Condition = pending => BytesEqual(ReadCurrentValue(key, pending), expectedValue),
+        };
 
-            var stored = _options.EnableTtl ? ValueCodec.Encode(newValue) : newValue;
-            _wal?.AppendPut(key, stored);
-            _memTable.Put(key, stored);
-            MaybeFlushMemTable();
-            return true;
-        }
-        finally { _lock.ExitWriteLock(); }
-    }
-
-    // Reads the decoded user value for 'key' without acquiring any lock.
-    // Must only be called while the caller already holds _lock (read or write).
-    private byte[]? ReadCurrentValue(byte[] key)
+    // Reads the decoded user value for 'key', checking 'pending' (writes not yet in the MemTable)
+    // first. Must only be called while the caller already holds _lock (read or write).
+    private byte[]? ReadCurrentValue(byte[] key, Dictionary<byte[], byte[]?> pending)
     {
         byte[]? raw;
-        if (_memTable.TryGet(key, out raw))
+        if (pending.TryGetValue(key, out raw) || _memTable.TryGet(key, out raw))
         {
             if (raw is null) return null; // tombstone
             return DecodeAndFilter(key, raw, out var v) ? v : null;
@@ -682,27 +718,28 @@ public sealed class PithosDb : IDisposable
     /// </summary>
     public Transaction BeginTransaction() => new Transaction(this, GetSnapshot());
 
-    // Validates the read set and applies the write batch atomically under the write lock.
+    // Validates the read set and applies the write batch atomically.
     // Returns false (without applying any writes) if a conflict is detected.
-    internal bool TryCommitTransaction(
-        Snapshot snapshot,
-        IReadOnlyCollection<byte[]> readKeys,
-        WriteBatch batch)
-    {
-        _lock.EnterWriteLock();
-        try
+    internal bool TryCommitTransaction(Snapshot snapshot, IReadOnlyCollection<byte[]> readKeys, WriteBatch batch) =>
+        _writes.Submit(CommitRequest(snapshot, readKeys, batch));
+
+    internal Task<bool> TryCommitTransactionAsync(Snapshot snapshot, IReadOnlyCollection<byte[]> readKeys,
+        WriteBatch batch, CancellationToken cancellationToken) =>
+        SubmitAsync(() => CommitRequest(snapshot, readKeys, batch), cancellationToken);
+
+    private WriteRequest CommitRequest(Snapshot snapshot, IReadOnlyCollection<byte[]> readKeys, WriteBatch batch) =>
+        new(Encode(batch))
         {
-            foreach (var key in readKeys)
+            Condition = pending =>
             {
-                var current = ReadCurrentValue(key);
-                snapshot.TryGet(key, out var snapVal);
-                if (!BytesEqual(current, snapVal)) return false;
-            }
-            ApplyBatch(batch);
-            return true;
-        }
-        finally { _lock.ExitWriteLock(); }
-    }
+                foreach (var key in readKeys)
+                {
+                    snapshot.TryGet(key, out var snapVal);
+                    if (!BytesEqual(ReadCurrentValue(key, pending), snapVal)) return false;
+                }
+                return true;
+            },
+        };
 
     // ── Snapshot ──────────────────────────────────────────────────────────────
 
@@ -766,16 +803,26 @@ public sealed class PithosDb : IDisposable
 
     // ── Async API ──────────────────────────────────────────────────────────────
     //
-    // ReaderWriterLockSlim has thread affinity and cannot span an await, so each
-    // async method offloads its synchronous counterpart to the thread pool via
-    // Task.Run. This frees the caller's thread while WAL writes and SSTable reads
-    // are in progress — the primary value for ASP.NET and other async-first hosts.
+    // Writes join the write queue and return a task that completes once their group has been
+    // committed, so no thread is held while they wait and calls made without awaiting each one
+    // share a WAL flush. They are applied in the order the methods were called.
+    //
+    // ReaderWriterLockSlim has thread affinity and cannot span an await, so reads offload their
+    // synchronous counterpart to the thread pool via Task.Run instead.
+
+    // Cancellation only applies before the write is queued. Bad arguments fail the task.
+    private Task<bool> SubmitAsync(Func<WriteRequest> createRequest, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<bool>(cancellationToken);
+        try { return _writes.SubmitAsync(createRequest()); }
+        catch (Exception ex) { return Task.FromException<bool>(ex); }
+    }
 
     /// <summary>
     /// Asynchronously inserts or updates <paramref name="key"/> with <paramref name="value"/>.
     /// </summary>
     public Task PutAsync(byte[] key, byte[] value, CancellationToken cancellationToken = default)
-        => Task.Run(() => Put(key, value), cancellationToken);
+        => SubmitAsync(() => PutRequest(key, value), cancellationToken);
 
     /// <summary>
     /// Asynchronously inserts or updates <paramref name="key"/> with <paramref name="value"/>,
@@ -783,7 +830,7 @@ public sealed class PithosDb : IDisposable
     /// Requires <see cref="PithosOptions.EnableTtl"/> to be <see langword="true"/>.
     /// </summary>
     public Task PutAsync(byte[] key, byte[] value, TimeSpan ttl, CancellationToken cancellationToken = default)
-        => Task.Run(() => Put(key, value, ttl), cancellationToken);
+        => SubmitAsync(() => PutRequest(key, value, ttl), cancellationToken);
 
     /// <summary>
     /// Asynchronously looks up <paramref name="key"/>. Returns the value, or
@@ -797,14 +844,17 @@ public sealed class PithosDb : IDisposable
     /// Asynchronously deletes <paramref name="key"/> by writing a tombstone.
     /// </summary>
     public Task DeleteAsync(byte[] key, CancellationToken cancellationToken = default)
-        => Task.Run(() => Delete(key), cancellationToken);
+        => SubmitAsync(() => DeleteRequest(key), cancellationToken);
 
     /// <summary>
     /// Asynchronously deletes all live keys in the inclusive range
     /// [<paramref name="from"/>, <paramref name="to"/>].
     /// </summary>
-    public Task DeleteRangeAsync(byte[]? from = null, byte[]? to = null, CancellationToken cancellationToken = default)
-        => Task.Run(() => DeleteRange(from, to), cancellationToken);
+    public async Task DeleteRangeAsync(byte[]? from = null, byte[]? to = null, CancellationToken cancellationToken = default)
+    {
+        var batch = await Task.Run(() => CollectDeletes(from, to), cancellationToken).ConfigureAwait(false);
+        await WriteAsync(batch, cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Asynchronously performs a compare-and-swap on <paramref name="key"/>.
@@ -812,13 +862,15 @@ public sealed class PithosDb : IDisposable
     /// </summary>
     public Task<bool> CompareAndSwapAsync(byte[] key, byte[]? expectedValue, byte[] newValue,
         CancellationToken cancellationToken = default)
-        => Task.Run(() => CompareAndSwap(key, expectedValue, newValue), cancellationToken);
+        => SubmitAsync(() => CompareAndSwapRequest(key, expectedValue, newValue), cancellationToken);
 
     /// <summary>
     /// Asynchronously applies all operations in <paramref name="batch"/> atomically.
     /// </summary>
     public Task WriteAsync(WriteBatch batch, CancellationToken cancellationToken = default)
-        => Task.Run(() => Write(batch), cancellationToken);
+        => batch.Operations.Count == 0
+            ? Task.CompletedTask
+            : SubmitAsync(() => new WriteRequest(Encode(batch)), cancellationToken);
 
     /// <summary>
     /// Asynchronously returns all live key-value pairs whose keys begin with
@@ -876,12 +928,15 @@ public sealed class PithosDb : IDisposable
     }
 
     /// <summary>
-    /// Stops the background compaction thread, flushes and closes the WAL,
+    /// Waits for writes already queued to commit and refuses new ones, then stops the
+    /// background compaction thread, flushes and closes the WAL,
     /// disposes all cached SSTable readers, then disposes the lock.
     /// Any compaction already in progress is allowed to finish before returning.
     /// </summary>
     public void Dispose()
     {
+        _writes.Close();
+
         // Signal the background thread to stop. If it is mid-compaction it will
         // finish the current job before seeing the cancellation.
         _compactionCts.Cancel();

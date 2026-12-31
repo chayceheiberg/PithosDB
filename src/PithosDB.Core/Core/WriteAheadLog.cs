@@ -9,7 +9,7 @@ public enum WalEntryType : byte { Put = 1, Delete = 2, Batch = 3 }
 
 /// <summary>
 /// Append-only binary log that provides crash durability for unflushed MemTable writes.
-/// Every <see cref="AppendPut"/>, <see cref="AppendDelete"/>, and <see cref="AppendBatch"/>
+/// Every <see cref="AppendPut"/>, <see cref="AppendDelete"/>, and <see cref="Append"/>
 /// is written before the corresponding MemTable mutation is applied. Flush behavior is
 /// controlled by <see cref="WalSyncMode"/>. On startup, <see cref="Replay"/> re-applies
 /// all records to rebuild the MemTable. The log file is deleted and recreated after each
@@ -32,7 +32,7 @@ public sealed class WriteAheadLog : IDisposable
     private readonly BinaryWriter _writer;
     private readonly WalSyncMode _syncMode;
     private readonly Timer? _syncTimer;
-    private bool _syncFailed;
+    private bool _failed;
 
     /// <summary>
     /// Opens or creates the WAL file at <paramref name="path"/> in append mode.
@@ -69,16 +69,8 @@ public sealed class WriteAheadLog : IDisposable
     /// </summary>
     public void AppendPut(byte[] key, byte[] value)
     {
-        using var ms = new MemoryStream();
-        using (var bw = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))
-        {
-            bw.Write((byte)WalEntryType.Put);
-            bw.Write(key.Length);
-            bw.Write(key);
-            bw.Write(value.Length);
-            bw.Write(value);
-        }
-        WriteRecordWithCrc(ms);
+        Append([(WalEntryType.Put, key, value)]);
+        Flush();
     }
 
     /// <summary>
@@ -87,26 +79,22 @@ public sealed class WriteAheadLog : IDisposable
     /// </summary>
     public void AppendDelete(byte[] key)
     {
-        using var ms = new MemoryStream();
-        using (var bw = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))
-        {
-            bw.Write((byte)WalEntryType.Delete);
-            bw.Write(key.Length);
-            bw.Write(key);
-        }
-        WriteRecordWithCrc(ms);
+        Append([(WalEntryType.Delete, key, null)]);
+        Flush();
     }
 
     /// <summary>
-    /// Appends a BATCH record containing all <paramref name="operations"/> in a single
-    /// CRC32-guarded write, then flushes it depending on the sync mode.
-    /// Format: <c>[Batch(1)][payloadLen(4)][payload][CRC32(4)]</c> — CRC covers payload only.
+    /// Appends one record holding all <paramref name="operations"/>, without flushing it. Call
+    /// <see cref="Flush"/> once every record in the group has been appended.
+    /// <para>
+    /// A single operation becomes a PUT or DELETE record. Several become one BATCH record:
+    /// <c>[Batch(1)][payloadLen(4)][payload][CRC32(4)]</c>, where the CRC covers the payload only.
     /// On replay, a missing or mismatched CRC causes the record (and all subsequent records)
     /// to be silently dropped, preserving atomicity.
+    /// </para>
     /// </summary>
-    internal void AppendBatch(List<(WalEntryType Type, byte[] Key, byte[]? Value)> operations)
+    internal void Append(IReadOnlyList<(WalEntryType Type, byte[] Key, byte[]? Value)> operations)
     {
-        ThrowIfSyncFailed();
         using var ms = new MemoryStream();
         using (var bw = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))
         {
@@ -123,39 +111,40 @@ public sealed class WriteAheadLog : IDisposable
             }
         }
 
-        var payload = ms.GetBuffer().AsSpan(0, (int)ms.Length);
-        _writer.Write((byte)WalEntryType.Batch);
-        _writer.Write((int)ms.Length);
-        _writer.Write(payload);
-        _writer.Write(Crc32.HashToUInt32(payload));
-        FlushRecord();
-    }
-
-    private void WriteRecordWithCrc(MemoryStream ms)
-    {
-        ThrowIfSyncFailed();
-        var record = ms.GetBuffer().AsSpan(0, (int)ms.Length);
-        _writer.Write(record);
-        _writer.Write(Crc32.HashToUInt32(record));
-        FlushRecord();
-    }
-
-    private void FlushRecord()
-    {
-        if (_syncMode == WalSyncMode.OsBuffer) _stream.Flush();
-        else if (_syncMode == WalSyncMode.Fsync)
+        int length = (int)ms.Length;
+        uint crc = Crc32.HashToUInt32(ms.GetBuffer().AsSpan(0, length));
+        Guarded(() =>
         {
-            // After a failed fsync the OS may have dropped the unwritten pages, so a later
-            // fsync can succeed without the data. Refuse further writes instead of retrying.
-            try { _stream.Flush(flushToDisk: true); }
-            catch { _syncFailed = true; throw; }
-        }
+            if (operations.Count != 1)
+            {
+                _writer.Write((byte)WalEntryType.Batch);
+                _writer.Write(length);
+            }
+            _writer.Write(ms.GetBuffer(), 0, length);
+            _writer.Write(crc);
+        });
     }
 
-    private void ThrowIfSyncFailed()
+    /// <summary>
+    /// Pushes every appended record as far as the sync mode requires.
+    /// <paramref name="beforeFlush"/> lets tests pause or fail a flush.
+    /// </summary>
+    internal void Flush(Action? beforeFlush = null) => Guarded(() =>
     {
-        if (_syncFailed)
-            throw new IOException("An earlier fsync of the write-ahead log failed. Reopen the database to recover.");
+        beforeFlush?.Invoke();
+        if (_syncMode == WalSyncMode.OsBuffer) _stream.Flush();
+        else if (_syncMode == WalSyncMode.Fsync) _stream.Flush(flushToDisk: true);
+    });
+
+    // In Fsync mode, refuses all further writes after the first failure. After a failed fsync the OS
+    // may have dropped the unwritten pages, so a later fsync can succeed without the data. A failed
+    // append can leave a partial record, and recovery would never reach anything written after it.
+    private void Guarded(Action write)
+    {
+        if (_failed)
+            throw new IOException("An earlier write to the write-ahead log failed. Reopen the database to recover.");
+        try { write(); }
+        catch when (_syncMode == WalSyncMode.Fsync) { _failed = true; throw; }
     }
 
     /// <summary>

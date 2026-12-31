@@ -9,7 +9,7 @@ namespace PithosDB.Core;
 /// <para>
 /// Concurrency model: <em>optimistic</em>. No locks are held between
 /// <see cref="PithosDb.BeginTransaction"/> and <see cref="Commit"/>. At commit time the
-/// engine acquires the write lock once, validates that every key in the read set is
+/// engine validates that every key in the read set is
 /// unchanged since the snapshot was taken, then atomically applies the write buffer.
 /// If any read key was modified by a concurrent writer, <see cref="Commit"/> throws
 /// <see cref="TransactionConflictException"/> and the transaction is finalized; begin a
@@ -91,6 +91,18 @@ public sealed class Transaction : IDisposable
     /// </exception>
     public void Commit()
     {
+        var batch = Finish();
+
+        bool success;
+        try { success = _db.TryCommitTransaction(_snapshot, _readSet, batch); }
+        finally { _snapshot.Dispose(); }
+
+        if (!success) throw new TransactionConflictException();
+    }
+
+    // Finalizes the transaction and returns its buffered writes.
+    private WriteBatch Finish()
+    {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _disposed = true;
 
@@ -100,19 +112,27 @@ public sealed class Transaction : IDisposable
             if (isDelete) batch.Delete(key);
             else batch.Put(key, value!);
         }
-
-        bool success;
-        try { success = _db.TryCommitTransaction(_snapshot, _readSet, batch); }
-        finally { _snapshot.Dispose(); }
-
-        if (!success) throw new TransactionConflictException();
+        return batch;
     }
 
     /// <summary>
     /// Asynchronously validates and applies the buffered writes.
     /// </summary>
-    public Task CommitAsync(CancellationToken cancellationToken = default)
-        => Task.Run(Commit, cancellationToken);
+    public async Task CommitAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var batch = Finish();
+
+        bool success;
+        try
+        {
+            success = await _db.TryCommitTransactionAsync(_snapshot, _readSet, batch, cancellationToken)
+                               .ConfigureAwait(false);
+        }
+        finally { _snapshot.Dispose(); }
+
+        if (!success) throw new TransactionConflictException();
+    }
 
     /// <summary>
     /// Discards all buffered writes and finalizes the transaction.

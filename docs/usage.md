@@ -127,3 +127,12 @@ await db.WriteAsync(batch);
 await foreach (var (key, value) in db.ScanAsync(from: start, to: end))
     Console.WriteLine(Encoding.UTF8.GetString(key));
 ```
+
+Writes started without awaiting each one share log flushes, which is much faster in `Fsync` mode. They are applied in the order you called them:
+
+```csharp
+var writes = items.Select(item => db.PutAsync(item.Key, item.Value)).ToList();
+await Task.WhenAll(writes);   // every write is committed once this completes
+```
+
+Await in chunks if you have a lot of items, since queued writes are held in memory.

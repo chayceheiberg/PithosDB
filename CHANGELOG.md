@@ -6,9 +6,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Group commit — concurrent writes share one WAL flush, so `Fsync` throughput grows with the number of writes in flight
 - `WalSyncMode.Fsync` — forces every write, new SSTables and the manifest to the drive, so completed writes survive an OS crash or power loss. Off by default
 
 ### Changed
+- Reads no longer wait while the WAL is being flushed
+- Async writes no longer hold a thread while they wait, and are applied in the order they were called. Cancelling one has no effect once it is queued
+- `Dispose` waits for queued writes to commit
 - `WalSyncMode.Full` is now `OsBuffer` and `WalSyncMode.None` is now `AppBuffer`, so the names say where a write is when the call returns. The old names still work but are marked obsolete
 
 ### Fixed
