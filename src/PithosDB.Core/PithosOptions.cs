@@ -3,29 +3,46 @@
 namespace PithosDB.Core;
 
 /// <summary>
-/// Controls when the WAL is flushed to the OS write buffer after each write.
+/// Controls how far each write is pushed towards the drive before it returns.
 /// </summary>
 public enum WalSyncMode
 {
     /// <summary>
-    /// Flush to the OS write buffer after every WAL record (default). Protects
-    /// against .NET process crash; data is safe as soon as the write returns.
+    /// Hand every WAL record to the OS page cache before the write returns (default), without
+    /// forcing it to the drive. Completed writes survive an application crash, but recent ones
+    /// can be lost in an OS crash or power loss. Use <see cref="Fsync"/> to survive those too.
     /// </summary>
-    Full,
+    OsBuffer = 0,
+
+    /// <summary>Former name of <see cref="OsBuffer"/>. This mode has never used fsync.</summary>
+    [Obsolete("Renamed to OsBuffer, because this mode does not fsync. Use Fsync to survive power loss.")]
+    Full = OsBuffer,
 
     /// <summary>
     /// Flush on a background timer every <see cref="PithosOptions.WalSyncIntervalMs"/>
     /// milliseconds. A process crash can lose at most one interval's worth of writes.
     /// Substantially higher write throughput for workloads with many small writes.
     /// </summary>
-    Periodic,
+    Periodic = 1,
 
     /// <summary>
-    /// Never flush explicitly; the OS decides when to write buffered data to disk.
-    /// Maximum throughput; a process or OS crash may lose an unbounded number of
-    /// recent writes. Appropriate for caches or ephemeral data.
+    /// Keep WAL records in the application's own buffer, handing them to the OS only when it
+    /// fills or the log is closed. Maximum throughput; an application crash, OS crash or power
+    /// loss can lose recent writes. Appropriate for caches or ephemeral data.
     /// </summary>
-    None,
+    AppBuffer = 2,
+
+    /// <summary>Former name of <see cref="AppBuffer"/>.</summary>
+    [Obsolete("Renamed to AppBuffer.")]
+    None = AppBuffer,
+
+    /// <summary>
+    /// Force every WAL record to the drive (fsync) before the write returns, so completed
+    /// writes also survive an OS crash or power loss, provided the drive honors flush
+    /// requests. SSTables and the manifest are fsynced too. Much slower per write; use
+    /// <see cref="WriteBatch"/> to cover many writes with one fsync.
+    /// </summary>
+    Fsync = 3,
 }
 
 /// <summary>SSTable block compression algorithm.</summary>
@@ -142,11 +159,12 @@ public sealed class PithosOptions
     public ICompactionFilter? CompactionFilter { get; init; } = null;
 
     /// <summary>
-    /// Controls when WAL records are flushed to the OS write buffer.
-    /// Default: <see cref="WalSyncMode.Full"/> (flush after every write).
+    /// Controls when WAL records are flushed, and whether they are forced to the drive.
+    /// Default: <see cref="WalSyncMode.OsBuffer"/> (flush to the OS after every write).
+    /// Use <see cref="WalSyncMode.Fsync"/> to survive power loss.
     /// Ignored when <see cref="InMemory"/> is <see langword="true"/>.
     /// </summary>
-    public WalSyncMode WalSyncMode { get; init; } = WalSyncMode.Full;
+    public WalSyncMode WalSyncMode { get; init; } = WalSyncMode.OsBuffer;
 
     /// <summary>
     /// Flush interval in milliseconds used when <see cref="WalSyncMode"/> is

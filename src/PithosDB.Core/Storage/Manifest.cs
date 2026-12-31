@@ -36,9 +36,14 @@ public sealed class Manifest
 
     private readonly string _path;
     private readonly string _tmpPath;
+    private readonly bool _flushToDisk;
 
-    public Manifest(string directory)
+    public Manifest(string directory) : this(directory, flushToDisk: false) { }
+
+    // When flushToDisk is true, Write returns only once the new manifest is on the drive.
+    internal Manifest(string directory, bool flushToDisk)
     {
+        _flushToDisk = flushToDisk;
         _path    = Path.Combine(directory, "MANIFEST");
         _tmpPath = Path.Combine(directory, "MANIFEST.tmp");
     }
@@ -127,8 +132,11 @@ public sealed class Manifest
         {
             bw.Write(data);
             bw.Write(crc);
+            bw.Flush();
+            fs.Flush(_flushToDisk);
         }
 
         File.Move(_tmpPath, _path, overwrite: true);
+        if (_flushToDisk) DurableIO.SyncParentDirectory(_path);
     }
 }

@@ -5,6 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- `WalSyncMode.Fsync` — forces every write, new SSTables and the manifest to the drive, so completed writes survive an OS crash or power loss. Off by default
+
+### Changed
+- `WalSyncMode.Full` is now `OsBuffer` and `WalSyncMode.None` is now `AppBuffer`, so the names say where a write is when the call returns. The old names still work but are marked obsolete
+
+### Fixed
+- Writes made after recovering from a damaged WAL record are no longer lost on the next open
+- A crash in the middle of a MemTable flush no longer loses the flushed data
+- Some kinds of WAL damage no longer stop the database from opening
+
 ---
 
 ## [2.0.0] - 2026-12-30

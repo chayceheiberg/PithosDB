@@ -53,18 +53,22 @@ Absorbs writes at in-memory speed. Because it is sorted, `GetSortedEntries()` pr
 **What it is:** The crash-recovery log. Every write is appended here before touching the MemTable.
 
 **How it works:**  
-An append-only `FileStream` opened in `FileMode.Append`. Each record is serialized into a `MemoryStream`, a CRC32 is computed over the entire record payload, and both are written together before `Flush()`. On startup, `Replay()` reads records sequentially, verifying each CRC. A truncated record or checksum mismatch causes replay to stop — earlier records are unaffected.
+An append-only `FileStream` opened in `FileMode.Append`. Each record is serialized into a `MemoryStream`, a CRC32 is computed over the entire record payload, and both are written together before `Flush()`. On startup, `Replay()` reads records sequentially, verifying each CRC. A truncated record or checksum mismatch causes replay to stop — earlier records are unaffected. The damaged tail is then cut off, so new records are appended straight after the last valid one.
 
 The log file is deleted and recreated after every successful MemTable flush to SSTable. This keeps the WAL small: it only ever needs to cover the unflushed MemTable.
 
-**Durability:** `Flush()` hands the record to the operating system; it does not force it to the drive (no `fsync`). With the default `WalSyncMode.Full`, a write is in the OS page cache by the time the call returns:
+**Durability:** `WalSyncMode` sets how far a write gets before the call returns. The default, `OsBuffer`, hands it to the operating system but does not force it to the drive. `Fsync` does both:
 
-| Failure | `Full` (default) | `Periodic` | `None` |
-|---|---|---|---|
-| Application crashes | Completed writes survive | Can lose up to one interval of writes | Can lose recent writes |
-| OS crash or power loss | Can lose recent writes | Can lose recent writes | Can lose recent writes |
+| Failure | `Fsync` | `OsBuffer` (default) | `Periodic` | `AppBuffer` |
+|---|---|---|---|---|
+| Application crashes | Completed writes survive | Completed writes survive | Can lose up to one interval of writes | Can lose recent writes |
+| OS crash or power loss | Completed writes survive | Can lose recent writes | Can lose recent writes | Can lose recent writes |
 
-SSTables and the manifest are also written without `fsync`, so a power loss soon after a flush or compaction can lose those files too.
+In `Fsync` mode, new SSTables and the manifest are fsynced as well, before the old log or source files are deleted. In the other modes a power loss soon after a flush or compaction can lose those files too. `Fsync` relies on the drive honoring flush requests, which some consumer drives do not.
+
+If an fsync of the log fails, the database refuses further writes until it is reopened, because the operating system may already have discarded the unwritten data.
+
+**Flush order:** the new SSTable is written first, then the manifest, and only then is the log deleted. A crash at any point leaves either the log or a listed SSTable holding the data.
 
 **Batch atomicity:** `WriteBatch` operations are written as a single `Batch` record. The CRC covers the entire batch payload, so either all operations in a batch survive a crash or none do — there is no partial-batch recovery.
 

@@ -12,19 +12,19 @@ public class WalSyncModeTests : IDisposable
     private static byte[] K(int i) => BitConverter.GetBytes(i);
     private static byte[] V(int i) => BitConverter.GetBytes(i * 10);
 
-    // ── Default / Full mode ───────────────────────────────────────────────
+    // ── Default / OsBuffer mode ───────────────────────────────────────────────
 
     [Fact]
-    public void WalSync_Default_IsFull()
+    public void WalSync_Default_IsOsBuffer()
     {
         var opts = new PithosOptions();
-        Assert.Equal(WalSyncMode.Full, opts.WalSyncMode);
+        Assert.Equal(WalSyncMode.OsBuffer, opts.WalSyncMode);
     }
 
     [Fact]
-    public void WalSync_Full_WritesRecoverAfterReopen()
+    public void WalSync_OsBuffer_WritesRecoverAfterReopen()
     {
-        var opts = new PithosOptions { WalSyncMode = WalSyncMode.Full };
+        var opts = new PithosOptions { WalSyncMode = WalSyncMode.OsBuffer };
         using (var db = new PithosDb(_dir, opts))
         {
             for (int i = 0; i < 10; i++) db.Put(K(i), V(i));
@@ -38,12 +38,61 @@ public class WalSyncModeTests : IDisposable
         }
     }
 
-    // ── None mode ─────────────────────────────────────────────────────────
+    [Fact]
+    public void WalSync_FormerNames_StillWork()
+    {
+#pragma warning disable CS0618 // the obsolete names must keep working
+        Assert.Equal(WalSyncMode.OsBuffer, WalSyncMode.Full);
+        Assert.Equal(WalSyncMode.AppBuffer, WalSyncMode.None);
+#pragma warning restore CS0618
+    }
+
+    // ── Fsync mode ────────────────────────────────────────────────────────
 
     [Fact]
-    public void WalSync_None_WritesRecoverAfterCleanClose()
+    public void WalSync_Fsync_WritesRecoverThroughFlushesAndCompaction()
     {
-        var opts = new PithosOptions { WalSyncMode = WalSyncMode.None };
+        var opts = new PithosOptions
+        {
+            WalSyncMode             = WalSyncMode.Fsync,
+            MemTableSizeThreshold   = 256,
+            LevelZeroFileCountLimit = 2,
+        };
+        using (var db = new PithosDb(_dir, opts))
+        {
+            for (int i = 0; i < 100; i++) db.Put(K(i), V(i));
+            var batch = new WriteBatch();
+            batch.Put(K(100), V(100));
+            batch.Delete(K(0));
+            db.Write(batch);
+
+            Assert.True(SpinWait.SpinUntil(() => Directory.GetFiles(_dir, "L1_*.sst").Length > 0,
+                TimeSpan.FromSeconds(10)), "Expected a compaction to run in Fsync mode");
+        }
+
+        using var db2 = new PithosDb(_dir, opts);
+        Assert.False(db2.KeyExists(K(0)));
+        for (int i = 1; i <= 100; i++)
+        {
+            Assert.True(db2.TryGet(K(i), out var v), $"key {i} missing");
+            Assert.Equal(V(i), v);
+        }
+    }
+
+    [Fact]
+    public void WalSync_Fsync_WithInMemory_TouchesNoDisk()
+    {
+        using var db = PithosDb.OpenInMemory(new PithosOptions { InMemory = true, WalSyncMode = WalSyncMode.Fsync });
+        db.Put(K(1), V(1));
+        Assert.True(db.KeyExists(K(1)));
+    }
+
+    // ── AppBuffer mode ─────────────────────────────────────────────────────────
+
+    [Fact]
+    public void WalSync_AppBuffer_WritesRecoverAfterCleanClose()
+    {
+        var opts = new PithosOptions { WalSyncMode = WalSyncMode.AppBuffer };
         using (var db = new PithosDb(_dir, opts))
         {
             for (int i = 0; i < 10; i++) db.Put(K(i), V(i));
@@ -58,9 +107,9 @@ public class WalSyncModeTests : IDisposable
     }
 
     [Fact]
-    public void WalSync_None_DeletesRecoverAfterCleanClose()
+    public void WalSync_AppBuffer_DeletesRecoverAfterCleanClose()
     {
-        var opts = new PithosOptions { WalSyncMode = WalSyncMode.None };
+        var opts = new PithosOptions { WalSyncMode = WalSyncMode.AppBuffer };
         using (var db = new PithosDb(_dir, opts))
         {
             for (int i = 0; i < 5; i++) db.Put(K(i), V(i));
@@ -147,19 +196,19 @@ public class WalSyncModeTests : IDisposable
     }
 
     [Fact]
-    public void WalSync_Full_IntervalIgnored()
+    public void WalSync_OsBuffer_IntervalIgnored()
     {
         // WalSyncIntervalMs is only validated for Periodic mode — other modes ignore it.
-        var opts = new PithosOptions { WalSyncMode = WalSyncMode.Full, WalSyncIntervalMs = 0 };
+        var opts = new PithosOptions { WalSyncMode = WalSyncMode.OsBuffer, WalSyncIntervalMs = 0 };
         using var db = new PithosDb(_dir, opts);
         db.Put(K(0), V(0));
         Assert.True(db.TryGet(K(0), out _));
     }
 
     [Fact]
-    public void WalSync_None_IntervalIgnored()
+    public void WalSync_AppBuffer_IntervalIgnored()
     {
-        var opts = new PithosOptions { WalSyncMode = WalSyncMode.None, WalSyncIntervalMs = 0 };
+        var opts = new PithosOptions { WalSyncMode = WalSyncMode.AppBuffer, WalSyncIntervalMs = 0 };
         using var db = new PithosDb(_dir, opts);
         db.Put(K(0), V(0));
         Assert.True(db.TryGet(K(0), out _));
@@ -168,9 +217,9 @@ public class WalSyncModeTests : IDisposable
     // ── All modes round-trip ──────────────────────────────────────────────
 
     [Theory]
-    [InlineData(WalSyncMode.Full)]
+    [InlineData(WalSyncMode.OsBuffer)]
     [InlineData(WalSyncMode.Periodic)]
-    [InlineData(WalSyncMode.None)]
+    [InlineData(WalSyncMode.AppBuffer)]
     public void WalSync_AllModes_PutGetDelete(WalSyncMode mode)
     {
         var opts = new PithosOptions { WalSyncMode = mode, WalSyncIntervalMs = 50 };

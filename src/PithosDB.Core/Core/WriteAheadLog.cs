@@ -1,5 +1,6 @@
 ﻿using System.Buffers.Binary;
 using System.IO.Hashing;
+using PithosDB.Core.Storage;
 
 namespace PithosDB.Core.Core;
 
@@ -31,6 +32,7 @@ public sealed class WriteAheadLog : IDisposable
     private readonly BinaryWriter _writer;
     private readonly WalSyncMode _syncMode;
     private readonly Timer? _syncTimer;
+    private bool _syncFailed;
 
     /// <summary>
     /// Opens or creates the WAL file at <paramref name="path"/> in append mode.
@@ -38,19 +40,23 @@ public sealed class WriteAheadLog : IDisposable
     /// <param name="path">Path to the WAL file.</param>
     /// <param name="syncMode">
     /// Controls when data is flushed to the OS write buffer.
-    /// <see cref="WalSyncMode.Full"/> (default) flushes after every record.
+    /// <see cref="WalSyncMode.OsBuffer"/> (default) flushes after every record.
+    /// <see cref="WalSyncMode.Fsync"/> also forces every record to the drive.
     /// <see cref="WalSyncMode.Periodic"/> flushes on a background timer.
-    /// <see cref="WalSyncMode.None"/> never flushes explicitly.
+    /// <see cref="WalSyncMode.AppBuffer"/> never flushes explicitly.
     /// </param>
     /// <param name="syncIntervalMs">
     /// Background flush interval in milliseconds. Only used when
     /// <paramref name="syncMode"/> is <see cref="WalSyncMode.Periodic"/>.
     /// </param>
-    public WriteAheadLog(string path, WalSyncMode syncMode = WalSyncMode.Full, int syncIntervalMs = 200)
+    public WriteAheadLog(string path, WalSyncMode syncMode = WalSyncMode.OsBuffer, int syncIntervalMs = 200)
     {
         _syncMode = syncMode;
         _stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
         _writer = new BinaryWriter(_stream);
+
+        if (syncMode == WalSyncMode.Fsync)
+            DurableIO.SyncParentDirectory(path);
 
         if (syncMode == WalSyncMode.Periodic)
             _syncTimer = new Timer(_ => { try { _stream.Flush(); } catch { } },
@@ -58,7 +64,7 @@ public sealed class WriteAheadLog : IDisposable
     }
 
     /// <summary>
-    /// Appends a CRC32-guarded PUT record and, in <see cref="WalSyncMode.Full"/>, flushes it to the OS.
+    /// Appends a CRC32-guarded PUT record and, depending on the sync mode, flushes it.
     /// Format: <c>[Put(1)][keyLen(4)][key][valLen(4)][value][CRC32(4)]</c>
     /// </summary>
     public void AppendPut(byte[] key, byte[] value)
@@ -76,7 +82,7 @@ public sealed class WriteAheadLog : IDisposable
     }
 
     /// <summary>
-    /// Appends a CRC32-guarded DELETE record and, in <see cref="WalSyncMode.Full"/>, flushes it to the OS.
+    /// Appends a CRC32-guarded DELETE record and, depending on the sync mode, flushes it.
     /// Format: <c>[Delete(1)][keyLen(4)][key][CRC32(4)]</c>
     /// </summary>
     public void AppendDelete(byte[] key)
@@ -93,13 +99,14 @@ public sealed class WriteAheadLog : IDisposable
 
     /// <summary>
     /// Appends a BATCH record containing all <paramref name="operations"/> in a single
-    /// CRC32-guarded write, then flushes to the OS in <see cref="WalSyncMode.Full"/>.
+    /// CRC32-guarded write, then flushes it depending on the sync mode.
     /// Format: <c>[Batch(1)][payloadLen(4)][payload][CRC32(4)]</c> — CRC covers payload only.
     /// On replay, a missing or mismatched CRC causes the record (and all subsequent records)
     /// to be silently dropped, preserving atomicity.
     /// </summary>
     internal void AppendBatch(List<(WalEntryType Type, byte[] Key, byte[]? Value)> operations)
     {
+        ThrowIfSyncFailed();
         using var ms = new MemoryStream();
         using (var bw = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))
         {
@@ -121,15 +128,34 @@ public sealed class WriteAheadLog : IDisposable
         _writer.Write((int)ms.Length);
         _writer.Write(payload);
         _writer.Write(Crc32.HashToUInt32(payload));
-        if (_syncMode == WalSyncMode.Full) _stream.Flush();
+        FlushRecord();
     }
 
     private void WriteRecordWithCrc(MemoryStream ms)
     {
+        ThrowIfSyncFailed();
         var record = ms.GetBuffer().AsSpan(0, (int)ms.Length);
         _writer.Write(record);
         _writer.Write(Crc32.HashToUInt32(record));
-        if (_syncMode == WalSyncMode.Full) _stream.Flush();
+        FlushRecord();
+    }
+
+    private void FlushRecord()
+    {
+        if (_syncMode == WalSyncMode.OsBuffer) _stream.Flush();
+        else if (_syncMode == WalSyncMode.Fsync)
+        {
+            // After a failed fsync the OS may have dropped the unwritten pages, so a later
+            // fsync can succeed without the data. Refuse further writes instead of retrying.
+            try { _stream.Flush(flushToDisk: true); }
+            catch { _syncFailed = true; throw; }
+        }
+    }
+
+    private void ThrowIfSyncFailed()
+    {
+        if (_syncFailed)
+            throw new IOException("An earlier fsync of the write-ahead log failed. Reopen the database to recover.");
     }
 
     /// <summary>
@@ -141,85 +167,107 @@ public sealed class WriteAheadLog : IDisposable
     /// never produces a partially-applied record on recovery.
     /// </para>
     /// </summary>
-    public static IEnumerable<(WalEntryType type, byte[] key, byte[]? value)> Replay(string path)
+    public static IEnumerable<(WalEntryType type, byte[] key, byte[]? value)> Replay(string path) =>
+        ReadRecords(path).SelectMany(r => r.Entries);
+
+    /// <summary>
+    /// Replays the WAL file at <paramref name="path"/> into <paramref name="apply"/>, then cuts off
+    /// anything after the last valid record. Without the cut, new records would be appended after
+    /// the damaged one, where the next replay could never reach them.
+    /// </summary>
+    internal static void Recover(string path, bool flushToDisk, Action<WalEntryType, byte[], byte[]?> apply)
+    {
+        if (!File.Exists(path)) return;
+
+        long validLength = 0;
+        foreach (var (entries, end) in ReadRecords(path))
+        {
+            foreach (var (type, key, value) in entries) apply(type, key, value);
+            validLength = end;
+        }
+
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.Read);
+        if (stream.Length == validLength) return;
+        stream.SetLength(validLength);
+        stream.Flush(flushToDisk);
+    }
+
+    // Yields each valid record with the file offset just past it, stopping at the first damaged one.
+    private static IEnumerable<(List<(WalEntryType type, byte[] key, byte[]? value)> Entries, long End)> ReadRecords(string path)
     {
         if (!File.Exists(path)) yield break;
 
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         using var reader = new BinaryReader(stream);
 
-        while (stream.Position < stream.Length)
+        while (TryReadRecord(stream, reader, out var entries))
+            yield return (entries, stream.Position);
+    }
+
+    private static bool TryReadRecord(FileStream stream, BinaryReader reader,
+        out List<(WalEntryType type, byte[] key, byte[]? value)> entries)
+    {
+        entries = [];
+        if (stream.Length - stream.Position < 1) return false;
+        byte typeByte = reader.ReadByte();
+        var type = (WalEntryType)typeByte;
+
+        if (type == WalEntryType.Batch)
         {
-            if (stream.Length - stream.Position < 1) yield break;
-            byte typeByte = reader.ReadByte();
-            var type = (WalEntryType)typeByte;
+            // CRC covers payload bytes only (excludes type byte and length field).
+            if (!TryReadField(stream, reader, out _, out var payload)) return false;
+            if (stream.Length - stream.Position < 4) return false;
+            if (Crc32.HashToUInt32(payload) != reader.ReadUInt32()) return false;
 
-            if (type == WalEntryType.Batch)
+            using var ms = new MemoryStream(payload);
+            using var batchReader = new BinaryReader(ms);
+            while (ms.Position < ms.Length)
             {
-                // CRC covers payload bytes only (excludes type byte and length field).
-                if (stream.Length - stream.Position < 4) yield break;
-                int payloadLen = reader.ReadInt32();
-                if (stream.Length - stream.Position < payloadLen + 4) yield break;
-
-                var payload = reader.ReadBytes(payloadLen);
-                uint storedCrc = reader.ReadUInt32();
-                if (Crc32.HashToUInt32(payload) != storedCrc) yield break;
-
-                using var ms = new MemoryStream(payload);
-                using var batchReader = new BinaryReader(ms);
-                while (ms.Position < ms.Length)
-                {
-                    var opType = (WalEntryType)batchReader.ReadByte();
-                    int bKeyLen = batchReader.ReadInt32();
-                    var bKey = batchReader.ReadBytes(bKeyLen);
-                    if (opType == WalEntryType.Put)
-                    {
-                        int bValLen = batchReader.ReadInt32();
-                        yield return (opType, bKey, batchReader.ReadBytes(bValLen));
-                    }
-                    else
-                    {
-                        yield return (opType, bKey, null);
-                    }
-                }
+                var opType = (WalEntryType)batchReader.ReadByte();
+                var key = batchReader.ReadBytes(batchReader.ReadInt32());
+                byte[]? value = opType == WalEntryType.Put
+                    ? batchReader.ReadBytes(batchReader.ReadInt32())
+                    : null;
+                entries.Add((opType, key, value));
             }
-            else
-            {
-                // Put / Delete: CRC covers type byte through last data byte.
-                // Accumulate bytes incrementally as we read each field.
-                var crc = new Crc32();
-                Span<byte> typeBuf = stackalloc byte[1] { typeByte };
-                crc.Append(typeBuf);
-
-                if (stream.Length - stream.Position < 4) yield break;
-                var keyLenBytes = reader.ReadBytes(4);
-                int keyLen = BinaryPrimitives.ReadInt32LittleEndian(keyLenBytes);
-                crc.Append(keyLenBytes);
-
-                if (stream.Length - stream.Position < keyLen) yield break;
-                var key = reader.ReadBytes(keyLen);
-                crc.Append(key);
-
-                byte[]? value = null;
-                if (type == WalEntryType.Put)
-                {
-                    if (stream.Length - stream.Position < 4) yield break;
-                    var valLenBytes = reader.ReadBytes(4);
-                    int valLen = BinaryPrimitives.ReadInt32LittleEndian(valLenBytes);
-                    crc.Append(valLenBytes);
-
-                    if (stream.Length - stream.Position < valLen) yield break;
-                    value = reader.ReadBytes(valLen);
-                    crc.Append(value);
-                }
-
-                if (stream.Length - stream.Position < 4) yield break;
-                uint storedCrc = reader.ReadUInt32();
-                if (crc.GetCurrentHashAsUInt32() != storedCrc) yield break;
-
-                yield return (type, key, value);
-            }
+            return true;
         }
+
+        if (type is not (WalEntryType.Put or WalEntryType.Delete)) return false;
+
+        // Put / Delete: CRC covers type byte through last data byte.
+        var crc = new Crc32();
+        crc.Append([typeByte]);
+
+        if (!TryReadField(stream, reader, out var lengthBytes, out var recordKey)) return false;
+        crc.Append(lengthBytes);
+        crc.Append(recordKey);
+
+        byte[]? recordValue = null;
+        if (type == WalEntryType.Put)
+        {
+            if (!TryReadField(stream, reader, out lengthBytes, out recordValue)) return false;
+            crc.Append(lengthBytes);
+            crc.Append(recordValue);
+        }
+
+        if (stream.Length - stream.Position < 4) return false;
+        if (crc.GetCurrentHashAsUInt32() != reader.ReadUInt32()) return false;
+
+        entries.Add((type, recordKey, recordValue));
+        return true;
+    }
+
+    // Reads [length(4)][data], returning false if the length is invalid or runs past the end of the file.
+    private static bool TryReadField(FileStream stream, BinaryReader reader, out byte[] lengthBytes, out byte[] data)
+    {
+        lengthBytes = data = [];
+        if (stream.Length - stream.Position < 4) return false;
+        lengthBytes = reader.ReadBytes(4);
+        int length = BinaryPrimitives.ReadInt32LittleEndian(lengthBytes);
+        if (length < 0 || stream.Length - stream.Position < length) return false;
+        data = reader.ReadBytes(length);
+        return true;
     }
 
     /// <inheritdoc/>
