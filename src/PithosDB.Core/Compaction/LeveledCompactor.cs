@@ -105,11 +105,15 @@ public sealed class LeveledCompactor
         // Source files stay in _levels so concurrent reads continue to find them
         // while I/O is in progress.
         List<string> sources;
+        List<SSTableReader?> older;
         _dbLock.EnterWriteLock();
         try
         {
             while (levels.Count <= level + 1) levels.Add([]);
             sources = [.. levels[level].Take(_levelSizeLimits[level])];
+            // Everything in deeper levels is older than the sources. Only this thread removes
+            // files from those levels, so the readers stay open throughout the merge.
+            older = [.. levels.Skip(level + 1).SelectMany(l => l).Select(p => _readerCache.GetValueOrDefault(p))];
         }
         finally { _dbLock.ExitWriteLock(); }
 
@@ -121,7 +125,7 @@ public sealed class LeveledCompactor
         var readers = sources.Select(p => new SSTableReader(p)).ToList();
         try
         {
-            var merged = MergeEntries(readers, _options.EnableTtl, _filter);
+            var merged = MergeEntries(readers, older, _options.EnableTtl, _filter);
             SSTableWriter.Write(outPath, merged, _options.BloomFilterFalsePositiveRate, _options.Compression,
                 _options.WalSyncMode == WalSyncMode.Fsync);
         }
@@ -137,36 +141,30 @@ public sealed class LeveledCompactor
         }
 
         // ── Phase 3: commit result (brief write lock) ─────────────────────────
-        // Atomically: add merged file, remove sources, update reader cache.
-        // After this point reads see the merged file and no longer see sources.
+        // The manifest is written first and the in-memory state changes only if that succeeds.
+        // On failure the database carries on with the source files, which are still in place.
+        SSTableReader? outReader = null;
         List<SSTableReader> toDispose = [];
         _dbLock.EnterWriteLock();
         try
         {
+            outReader = new SSTableReader(outPath, _blockCache);
+
+            var newLevels = levels.Select(l => l.ToList()).ToList();
+            newLevels[level].RemoveAll(sources.Contains);
+            newLevels[level + 1].Add(outPath);
+            _manifest?.Write(newLevels);
+
+            levels[level].RemoveAll(sources.Contains);
             levels[level + 1].Add(outPath);
-            _readerCache[outPath] = new SSTableReader(outPath, _blockCache);
-
+            _readerCache[outPath] = outReader;
             foreach (var p in sources)
-            {
-                levels[level].Remove(p);
-                if (_readerCache.TryGetValue(p, out var cached))
-                {
-                    _readerCache.Remove(p);
-                    toDispose.Add(cached); // dispose outside the lock
-                }
-            }
-
-            _manifest?.Write(levels);
+                if (_readerCache.Remove(p, out var cached)) toDispose.Add(cached); // dispose outside the lock
         }
         catch
         {
-            // Roll back in-memory state; outPath is an on-disk orphan cleaned up on next open.
-            levels[level + 1].Remove(outPath);
-            if (_readerCache.TryGetValue(outPath, out var r))
-            {
-                _readerCache.Remove(outPath);
-                r.Dispose();
-            }
+            outReader?.Dispose();
+            DeleteIfUnlisted(outPath);
             throw;
         }
         finally { _dbLock.ExitWriteLock(); }
@@ -183,15 +181,28 @@ public sealed class LeveledCompactor
         }
     }
 
+    // Cleans up a merged file that could not be committed. A failed manifest write may still have
+    // replaced the manifest (when syncing the folder is what failed), and then the file is needed.
+    private void DeleteIfUnlisted(string path)
+    {
+        if (_manifest is null || !_manifest.TryRead(out var listed) || listed.Any(l => l.Contains(path))) return;
+        try { File.Delete(path); } catch (IOException) { /* removed as an orphan on the next open */ }
+    }
+
     /// <summary>
     /// Performs a k-way merge over <paramref name="readers"/> using a
     /// <see cref="PriorityQueue{TElement,TPriority}"/> ordered by
     /// <c>(key asc, readerIndex desc)</c>. For duplicate keys across readers,
     /// the entry from the highest-indexed reader (i.e. the newest SSTable) is
     /// emitted and all older copies are discarded.
+    /// <para>
+    /// Tombstones, and entries dropped because they expired or were filtered, leave a tombstone
+    /// behind if an SSTable in <paramref name="older"/> might hold the key. Otherwise that older
+    /// value would become visible again. If none can, nothing is written.
+    /// </para>
     /// </summary>
     private static IEnumerable<KeyValuePair<byte[], byte[]?>> MergeEntries(
-        List<SSTableReader> readers, bool enableTtl, ICompactionFilter? filter)
+        List<SSTableReader> readers, List<SSTableReader?> older, bool enableTtl, ICompactionFilter? filter)
     {
         var comparer = ByteArrayComparer.Instance;
         var enumerators = readers.Select(r => r.ReadAllEntries().GetEnumerator()).ToList();
@@ -222,28 +233,25 @@ public sealed class LeveledCompactor
             {
                 lastKey = key;
 
-                if (value is null)
+                // Check expiry and the filter on the decoded value, but re-emit the original
+                // bytes so the TTL header is kept for future reads and compactions.
+                bool keep = value is not null;
+                if (keep)
                 {
-                    // Tombstone — always pass through so it shadows older copies.
-                    yield return new KeyValuePair<byte[], byte[]?>(key, null);
-                }
-                else
-                {
-                    // Decode for TTL check and filter; re-emit original encoded bytes
-                    // so the TTL header is preserved for future reads and compactions.
-                    byte[] userValue = value;
-                    bool keep = true;
-
+                    byte[] userValue = value!;
                     if (enableTtl)
                     {
-                        var (decoded, dropped) = ValueCodec.DecodeForCompaction(value);
-                        if (dropped) keep = false;
+                        var (decoded, expired) = ValueCodec.DecodeForCompaction(value);
+                        if (expired) keep = false;
                         else userValue = decoded!;
                     }
-
-                    if (keep && (filter is null || filter.ShouldKeep(key, userValue)))
-                        yield return new KeyValuePair<byte[], byte[]?>(key, value);
+                    if (keep && filter is not null) keep = filter.ShouldKeep(key, userValue);
                 }
+
+                if (keep)
+                    yield return new KeyValuePair<byte[], byte[]?>(key, value);
+                else if (older.Exists(r => r is null || r.MightContain(key)))
+                    yield return new KeyValuePair<byte[], byte[]?>(key, null);
             }
 
             if (enumerators[idx].MoveNext())

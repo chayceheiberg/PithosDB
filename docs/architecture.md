@@ -138,7 +138,9 @@ Eliminating repeated I/O for hot blocks. With an 8 MB cache (default), frequentl
 **How it works:**  
 `CompactIfNeeded` is called after every MemTable flush. It checks each level against its file-count limit. When a level is full, `Compact` k-way merges all SSTables at that level into a single new SSTable at the level below, then deletes the source files.
 
-The merge uses a `PriorityQueue` ordered by `(key asc, readerIndex desc)`. For duplicate keys across source files, the highest-indexed reader (newest file) wins. Tombstones are passed through so they can shadow older values in lower levels. TTL-expired entries and compaction-filtered entries are dropped during the merge.
+The merge uses a `PriorityQueue` ordered by `(key asc, readerIndex desc)`. For duplicate keys across source files, the highest-indexed reader (newest file) wins. A tombstone is kept only while a deeper level might hold an older value for the key, which the bloom filters answer without disk reads. Expired and filtered entries are replaced by a tombstone under the same rule, so dropping them never makes an older value visible again.
+
+**Failures:** The in-memory state changes only after the new manifest is saved. If a compaction fails, the source files stay in use and it is retried after the next flush. Every block's CRC is verified as it is read, so a compaction stops at a corrupt block instead of copying it.
 
 **Crash safety:** The manifest is updated (new file added, source files removed) *before* source files are deleted. If the process crashes between those two steps, the source files become orphans that are cleaned up on the next open. The merged file is already in the manifest and usable.
 

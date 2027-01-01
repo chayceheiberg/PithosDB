@@ -29,7 +29,7 @@ Entries within a block are sorted in byte-lexicographic key order. Blocks within
 
 ### CRC32
 
-The CRC32 covers `[compression byte][payloadLen bytes][payload bytes]` — everything in the block record except the 4-byte CRC itself. Computed with `System.IO.Hashing.Crc32`. A mismatch on read throws `InvalidDataException`.
+The CRC32 covers `[compression byte][payloadLen bytes][payload bytes]` — everything in the block record except the 4-byte CRC itself. Computed with `System.IO.Hashing.Crc32`. It is verified whenever a block is read from disk, by lookups, scans and compaction. A mismatch throws `InvalidDataException`.
 
 ### Block cache key
 
@@ -121,7 +121,7 @@ value        : byte[]  — user-supplied bytes
 
 At read time, if `DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= expiryMs`, the entry is treated as if it does not exist (returns `null` / `false`).
 
-During compaction, expired entries are dropped entirely (not written to the merged SSTable). Live TTL entries are re-emitted with their original encoded bytes (including the `0x01` flag and `expiryMs`) so the expiry can still be evaluated on future reads.
+During compaction, expired entries are not written to the merged SSTable. If a deeper level might hold an older value for the key, a tombstone is written in their place so that value stays hidden. Live TTL entries are re-emitted with their original encoded bytes (including the `0x01` flag and `expiryMs`) so the expiry can still be evaluated on future reads.
 
 ### Empty stored value
 
