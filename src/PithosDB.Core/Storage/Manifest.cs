@@ -12,15 +12,20 @@ namespace PithosDB.Core.Storage;
 /// File format (little-endian):
 /// <code>
 /// [magic     : 4 bytes]  0x50544853 ("PTHS")
-/// [version   : 4 bytes]  1
+/// [version   : 4 bytes]  2
 /// [levels    : 4 bytes]  number of levels
 /// For each level:
 ///   [files   : 4 bytes]  number of files in this level
 ///   For each file:
-///     [pathLen : 4 bytes]
-///     [path    : pathLen bytes, UTF-8]
+///     [nameLen : 4 bytes]
+///     [name    : nameLen bytes, UTF-8]  file name only, no folder
 /// [crc32     : 4 bytes]  CRC32 over all preceding bytes
 /// </code>
+/// </para>
+///
+/// <para>
+/// Only file names are stored, so the database folder can be moved, renamed or copied.
+/// Version 1 stored full paths. It can still be read, and becomes version 2 on the next write.
 /// </para>
 ///
 /// <para>
@@ -32,8 +37,10 @@ namespace PithosDB.Core.Storage;
 public sealed class Manifest
 {
     private const uint Magic   = 0x50544853; // "PTHS"
-    private const int  Version = 1;
+    private const int  Version = 2;
+    private const int  FullPathVersion = 1;
 
+    private readonly string _directory;
     private readonly string _path;
     private readonly string _tmpPath;
     private readonly bool _flushToDisk;
@@ -44,6 +51,7 @@ public sealed class Manifest
     internal Manifest(string directory, bool flushToDisk)
     {
         _flushToDisk = flushToDisk;
+        _directory = directory;
         _path    = Path.Combine(directory, "MANIFEST");
         _tmpPath = Path.Combine(directory, "MANIFEST.tmp");
     }
@@ -51,6 +59,8 @@ public sealed class Manifest
     /// <summary>
     /// Tries to read the manifest. Returns <see langword="false"/> if the file does
     /// not exist, the magic/version does not match, or the CRC32 check fails.
+    /// The paths returned are in this manifest's directory. The one exception is a version 1
+    /// manifest listing a file that exists only in another folder, which is returned as recorded.
     /// </summary>
     public bool TryRead(out List<List<string>> levels)
     {
@@ -74,7 +84,7 @@ public sealed class Manifest
             if (magic != Magic) return false;
 
             int version = BinaryPrimitives.ReadInt32LittleEndian(span[pos..]); pos += 4;
-            if (version != Version) return false;
+            if (version is not (Version or FullPathVersion)) return false;
 
             int levelCount = BinaryPrimitives.ReadInt32LittleEndian(span[pos..]); pos += 4;
             levels = new List<List<string>>(levelCount);
@@ -85,8 +95,9 @@ public sealed class Manifest
                 var files = new List<string>(fileCount);
                 for (int f = 0; f < fileCount; f++)
                 {
-                    int pathLen = BinaryPrimitives.ReadInt32LittleEndian(span[pos..]); pos += 4;
-                    files.Add(Encoding.UTF8.GetString(span.Slice(pos, pathLen))); pos += pathLen;
+                    int length = BinaryPrimitives.ReadInt32LittleEndian(span[pos..]); pos += 4;
+                    string recorded = Encoding.UTF8.GetString(span.Slice(pos, length)); pos += length;
+                    files.Add(Resolve(recorded, version));
                 }
                 levels.Add(files);
             }
@@ -98,6 +109,14 @@ public sealed class Manifest
             levels = [];
             return false;
         }
+    }
+
+    private string Resolve(string recorded, int version)
+    {
+        // A version 1 path may come from another operating system, so accept either separator.
+        string name = recorded[(recorded.LastIndexOfAny(['/', '\\']) + 1)..];
+        string local = Path.Combine(_directory, name);
+        return version == FullPathVersion && !File.Exists(local) && File.Exists(recorded) ? recorded : local;
     }
 
     /// <summary>
@@ -116,9 +135,9 @@ public sealed class Manifest
                 bw.Write(level.Count);
                 foreach (var path in level)
                 {
-                    byte[] pathBytes = Encoding.UTF8.GetBytes(path);
-                    bw.Write(pathBytes.Length);
-                    bw.Write(pathBytes);
+                    byte[] name = Encoding.UTF8.GetBytes(Path.GetFileName(path));
+                    bw.Write(name.Length);
+                    bw.Write(name);
                 }
             }
         }

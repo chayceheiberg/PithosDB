@@ -163,7 +163,7 @@ Bounding read amplification. Without compaction, reads would need to search an e
 **What it is:** A durable record of which SSTable files exist and which level they belong to.
 
 **How it works:**  
-Written as a simple serialized list of per-level file path lists. Read on startup to reconstruct the `_levels` structure without scanning the directory. If the manifest is missing, `PithosDb` falls back to scanning for `*.sst` files and inferring their level from the filename prefix (`L0_`, `L1_`, etc.).
+Written as a simple serialized list of per-level file name lists. Names are stored without a folder, so a closed database can be moved, renamed or copied. Read on startup to reconstruct the `_levels` structure without scanning the directory. If the manifest is missing, `PithosDb` falls back to scanning for `*.sst` files and inferring their level from the filename prefix (`L0_`, `L1_`, etc.).
 
 **Use case:**  
 Crash-safe level tracking. The compactor writes a new manifest after creating the merged file but before deleting source files. This ordering means the manifest always represents a consistent view of the level structure, even if the process crashes mid-compaction.
@@ -195,7 +195,7 @@ On every `new PithosDb(directory)`:
 
 1. **WAL replay** — `WriteAheadLog.Replay` reads `wal.log` and re-applies all records to the MemTable. Stops at the first truncated or corrupt record.
 2. **SSTable recovery** — `Manifest.TryRead` reconstructs `_levels` from the manifest. If the manifest is absent (first open, or manual deletion), the directory is scanned for `*.sst` files and levels are inferred from filenames.
-3. **Orphan cleanup** — Any `.sst` files not listed in the manifest are deleted (left over from a crash mid-compaction).
+3. **Orphan cleanup** — Any `.sst` files not listed in the manifest are deleted (left over from a crash mid-compaction). Files are matched by name, not by full path.
 4. **Reader cache warm-up** — An `SSTableReader` is opened for every known SSTable, loading its bloom filter and sparse index into memory.
 
 This sequence ensures the database is always in a consistent, fully-indexed state before the first operation is served.

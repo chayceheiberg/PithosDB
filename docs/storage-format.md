@@ -137,4 +137,6 @@ A record starting with `0x01` but shorter than 9 bytes total is treated as expir
 
 The manifest lives at `{directory}/MANIFEST`. It records the current level structure so the engine can reconstruct `_levels` on startup without scanning the directory.
 
+SSTables are listed by file name only, so a database folder can be moved, renamed or copied while the database is closed. Version 1 manifests (PithosDB 2.0.0 and earlier) held full paths; they are still read, and are rewritten as version 2 at the next flush or compaction.
+
 The format is implementation-defined (see `Storage/Manifest.cs`) and is not intended to be human-readable or externally consumed. If the manifest is absent, PithosDB falls back to scanning `*.sst` files and inferring their level from the filename prefix (`L0_`, `L1_`, etc.).

@@ -625,18 +625,20 @@ public sealed class PithosDb : IDisposable
             for (int i = 0; i < manifestLevels.Count; i++)
             {
                 while (_levels.Count <= i) _levels.Add([]);
-                foreach (var path in manifestLevels[i])
+                foreach (var listed in manifestLevels[i])
                 {
-                    if (!File.Exists(path)) continue;
+                    if (!File.Exists(listed)) continue;
+                    string path = BringIntoDirectory(listed);
                     _levels[i].Add(path);
                     _readerCache[path] = new SSTableReader(path, _blockCache);
                 }
             }
 
-            var knownFiles = new HashSet<string>(manifestLevels.SelectMany(l => l));
+            var knownFiles = new HashSet<string>(
+                manifestLevels.SelectMany(l => l).Select(p => Path.GetFileName(p)), StringComparer.OrdinalIgnoreCase);
             foreach (var path in Directory.GetFiles(_directory, "*.sst"))
             {
-                if (!knownFiles.Contains(path))
+                if (!knownFiles.Contains(Path.GetFileName(path)))
                     File.Delete(path);
             }
         }
@@ -657,6 +659,30 @@ public sealed class PithosDb : IDisposable
             if (_levels.Count > 0)
                 _manifest.Write(_levels);
         }
+    }
+
+    /// <summary>
+    /// Copies an SSTable listed from another folder into this one and returns its new path.
+    /// PithosDB 2.0.0 and earlier could leave a copied database using the original's files.
+    /// The original is left alone because another database may own it.
+    /// </summary>
+    private string BringIntoDirectory(string path)
+    {
+        string local = Path.Combine(_directory, Path.GetFileName(path));
+        if (path == local) return path;
+
+        // Copy under a temporary name so a crash can't leave a partial SSTable behind.
+        string tmp = local + ".tmp";
+        bool fsync = _options.WalSyncMode == WalSyncMode.Fsync;
+        using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var target = new FileStream(tmp, FileMode.Create, FileAccess.Write))
+        {
+            source.CopyTo(target);
+            target.Flush(fsync);
+        }
+        File.Move(tmp, local, overwrite: true);
+        if (fsync) DurableIO.SyncParentDirectory(local);
+        return local;
     }
 
     // ── Stats ─────────────────────────────────────────────────────────────────
