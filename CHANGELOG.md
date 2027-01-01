@@ -10,12 +10,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `WalSyncMode.Fsync` — forces every write, new SSTables and the manifest to the drive, so completed writes survive an OS crash or power loss. Off by default
 
 ### Changed
+- Compaction removes tombstones once no older value can exist for the key
 - Reads no longer wait while the WAL is being flushed
 - Async writes no longer hold a thread while they wait, and are applied in the order they were called. Cancelling one has no effect once it is queued
 - `Dispose` waits for queued writes to commit
 - `WalSyncMode.Full` is now `OsBuffer` and `WalSyncMode.None` is now `AppBuffer`, so the names say where a write is when the call returns. The old names still work but are marked obsolete
 
 ### Fixed
+- A failed manifest write during compaction no longer makes the merged data disappear, or lets the next open delete it
+- Expired and filtered entries no longer uncover an older value for the same key once they are compacted away
+- Scans running at the same time no longer return wrong results or throw
+- Scans and compaction now verify block checksums. Scans used to return corrupt data, and compaction rewrote it with a valid checksum
 - Moving, renaming or copying a database folder, or opening it by a different path, no longer deletes its data. Opening a copy no longer uses or deletes the original's files
 - Writes made after recovering from a damaged WAL record are no longer lost on the next open
 - A crash in the middle of a MemTable flush no longer loses the flushed data

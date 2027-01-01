@@ -17,6 +17,7 @@ public sealed class SSTableReader : IDisposable
 {
     private readonly FileStream _stream;
     private readonly BinaryReader _reader;
+    private readonly SafeFileHandle _handle;
     private readonly List<(byte[] firstKey, long offset)> _index;
     private readonly BloomFilter _bloom;
     private readonly long _bloomOffset;
@@ -42,6 +43,7 @@ public sealed class SSTableReader : IDisposable
         _stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         _reader = new BinaryReader(_stream);
         (_index, _bloom, _bloomOffset) = ReadMetadata();
+        _handle = _stream.SafeFileHandle;
     }
 
     /// <summary>
@@ -74,29 +76,33 @@ public sealed class SSTableReader : IDisposable
         var (blockOffset, blockEnd) = FindBlockBounds(key);
         if (blockOffset < 0) return false;
 
-        int blockLen = (int)(blockEnd - blockOffset);
-
         // Cache hit — block was already decompressed and checksum-verified when first read.
         if (_blockCache is not null && _blockCache.TryGet(Path, blockOffset, out var cached))
             return ParseBlock(cached, key, out value);
 
-        // Cache miss — read raw block, verify CRC, decompress, cache, then parse.
-        byte[] buf = ArrayPool<byte>.Shared.Rent(blockLen);
+        // Cache miss.
+        byte[] block = ReadBlock(blockOffset, blockEnd);
+        _blockCache?.Put(Path, blockOffset, block);
+        return ParseBlock(block, key, out value);
+    }
+
+    // False means this SSTable definitely has no entry for the key.
+    internal bool MightContain(byte[] key) => _bloom.MightContain(key);
+
+    // Reads the block at [start, end), verifies its CRC and returns its decompressed contents.
+    // Shares no mutable state, so any number of threads can read at once.
+    private byte[] ReadBlock(long start, long end)
+    {
+        int length = (int)(end - start);
+        byte[] buf = ArrayPool<byte>.Shared.Rent(length);
         try
         {
-            ReadAt(_stream.SafeFileHandle, buf.AsSpan(0, blockLen), blockOffset);
-            VerifyChecksum(buf.AsSpan(0, blockLen), blockOffset);
-            byte[] decompressed = Decompress(buf.AsSpan(0, blockLen));
-
-            if (_blockCache is not null)
-                _blockCache.Put(Path, blockOffset, decompressed);
-
-            return ParseBlock(decompressed, key, out value);
+            var raw = buf.AsSpan(0, length);
+            ReadAt(_handle, raw, start);
+            VerifyChecksum(raw, start);
+            return Decompress(raw);
         }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buf);
-        }
+        finally { ArrayPool<byte>.Shared.Return(buf); }
     }
 
     private static bool ParseBlock(ReadOnlySpan<byte> block, byte[] key, out byte[]? value)
@@ -181,28 +187,18 @@ public sealed class SSTableReader : IDisposable
 
     /// <summary>
     /// Streams all entries in byte-lexicographic key order, including tombstones.
-    /// Used by <see cref="Compaction.LeveledCompactor"/> during compaction.
+    /// Used by scans and by <see cref="Compaction.LeveledCompactor"/> during compaction.
+    /// Thread-safe: each enumeration keeps its own place in the file.
     /// </summary>
+    /// <exception cref="InvalidDataException">
+    /// Thrown while enumerating when a block's CRC32 checksum does not match.
+    /// </exception>
     public IEnumerable<KeyValuePair<byte[], byte[]?>> ReadAllEntries()
     {
-        if (_index.Count == 0) yield break;
-
-        _stream.Seek(_index[0].offset, SeekOrigin.Begin);
-
-        while (_stream.Position < _bloomOffset)
+        for (int b = 0; b < _index.Count; b++)
         {
-            // Block layout: [compression:1][payloadLen:4][payload:N][CRC32:4]
-            byte compressionByte = _reader.ReadByte();
-            int payloadLen = _reader.ReadInt32();
-            byte[] payload = _reader.ReadBytes(payloadLen);
-            _reader.ReadUInt32(); // consume CRC32 (verified on TryGet path; skip here for compaction speed)
-
-            byte[] block = compressionByte switch
-            {
-                SSTableWriter.CompressionNone => payload,
-                SSTableWriter.CompressionLz4  => LZ4Pickler.Unpickle(payload),
-                _ => throw new InvalidDataException($"Unknown compression type 0x{compressionByte:X2}.")
-            };
+            long end = b + 1 < _index.Count ? _index[b + 1].offset : _bloomOffset;
+            byte[] block = ReadBlock(_index[b].offset, end);
 
             int pos = 0;
             int count = BinaryPrimitives.ReadInt32LittleEndian(block.AsSpan(pos));
