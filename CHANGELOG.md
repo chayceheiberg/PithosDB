@@ -16,6 +16,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `WalSyncMode.Full` is now `OsBuffer` and `WalSyncMode.None` is now `AppBuffer`, so the names say where a write is when the call returns. The old names still work but are marked obsolete
 
 ### Fixed
+- Moving, renaming or copying a database folder, or opening it by a different path, no longer deletes its data. Opening a copy no longer uses or deletes the original's files
 - Writes made after recovering from a damaged WAL record are no longer lost on the next open
 - A crash in the middle of a MemTable flush no longer loses the flushed data
 - Some kinds of WAL damage no longer stop the database from opening

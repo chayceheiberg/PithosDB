@@ -10,6 +10,8 @@ public class ManifestTests : IDisposable
     public ManifestTests() => Directory.CreateDirectory(_dir);
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
+    private string InDir(string name) => Path.Combine(_dir, name);
+
     // ── Manifest read/write round-trips ───────────────────────────────────
 
     [Fact]
@@ -34,8 +36,8 @@ public class ManifestTests : IDisposable
         var m = new Manifest(_dir);
         var input = new List<List<string>>
         {
-            new() { "/db/L0_aaa.sst", "/db/L0_bbb.sst" },
-            new() { "/db/L1_ccc.sst" },
+            new() { InDir("L0_aaa.sst"), InDir("L0_bbb.sst") },
+            new() { InDir("L1_ccc.sst") },
             new(),
         };
 
@@ -90,8 +92,8 @@ public class ManifestTests : IDisposable
 
         Assert.True(m.TryRead(out var levels));
         Assert.Equal(2, levels.Count);
-        Assert.Equal(["/db/L0_bbb.sst"], levels[0]);
-        Assert.Equal(["/db/L1_ccc.sst"], levels[1]);
+        Assert.Equal([InDir("L0_bbb.sst")], levels[0]);
+        Assert.Equal([InDir("L1_ccc.sst")], levels[1]);
     }
 
     // ── Integration: PithosDb uses manifest on reopen ─────────────────────
