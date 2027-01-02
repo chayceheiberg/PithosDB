@@ -55,7 +55,9 @@ Absorbs writes at in-memory speed. Because it is sorted, `GetSortedEntries()` pr
 **What it is:** The crash-recovery log. Every write is appended here before touching the MemTable.
 
 **How it works:**  
-An append-only `FileStream` opened in `FileMode.Append`. Each record is serialized into a `MemoryStream`, a CRC32 is computed over the entire record payload, and both are written together before `Flush()`. On startup, `Replay()` reads records sequentially, verifying each CRC. A truncated record or checksum mismatch causes replay to stop — earlier records are unaffected. The damaged tail is then cut off, so new records are appended straight after the last valid one.
+An append-only file divided into 8 KB blocks. Each write becomes one record, split into fragments so that none crosses a block boundary, and each fragment has its own CRC32. On startup, the records are replayed in order into the MemTable. A write that a crash cut short is removed from the end, so new records are appended straight after the last valid one. The exact layout is in [Storage Format](storage-format.md#write-ahead-log-wal).
+
+**Damage:** if part of the log is damaged, reading resumes at the next intact record, so one flipped bit doesn't hide everything after it. By default, opening the database fails with an error if a completed write is damaged, and the files are left unchanged. Setting `WalRecoveryMode` to `SkipDamaged` opens it without the damaged writes and keeps every other one. Damage to the very last write is not reported, because it looks the same as a write that was cut short.
 
 The log file is deleted and recreated after every successful MemTable flush to SSTable. This keeps the WAL small: it only ever needs to cover the unflushed MemTable.
 
@@ -68,13 +70,13 @@ The log file is deleted and recreated after every successful MemTable flush to S
 
 In `Fsync` mode, new SSTables and the manifest are fsynced as well, before the old log or source files are deleted. In the other modes a power loss soon after a flush or compaction can lose those files too. `Fsync` relies on the drive honoring flush requests, which some consumer drives do not.
 
-If an fsync of the log fails, the database refuses further writes until it is reopened, because the operating system may already have discarded the unwritten data.
+If an fsync of the log fails, the database refuses further writes until it is reopened, because the operating system may already have discarded the unwritten data. In the other modes, a failed write is removed from the log and later writes carry on.
 
 **Group commit:** writers that arrive while a log flush is running wait in the queue and share the next flush. In `Fsync` mode, concurrent writers therefore share one fsync instead of paying for one each. A lone writer never waits for others to join. On a single thread, starting several async writes before awaiting them has the same effect. Writes become visible to readers only after their flush succeeds. If it fails, every write in the group fails.
 
 **Flush order:** the new SSTable is written first, then the manifest, and only then is the log deleted. A crash at any point leaves either the log or a listed SSTable holding the data.
 
-**Batch atomicity:** `WriteBatch` operations are written as a single `Batch` record. The CRC covers the entire batch payload, so either all operations in a batch survive a crash or none do — there is no partial-batch recovery.
+**Batch atomicity:** `WriteBatch` operations are written as a single record, which is replayed only if every fragment of it is intact. Either all operations in a batch survive a crash or none do — there is no partial-batch recovery.
 
 **Use case:**  
 Crash recovery. Without the WAL, any unflushed MemTable contents would be lost on process crash. The WAL lets the engine replay up to `MemTableSizeThreshold` bytes of writes on the next open with no data loss.

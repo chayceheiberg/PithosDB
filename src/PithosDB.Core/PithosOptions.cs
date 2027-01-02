@@ -45,6 +45,25 @@ public enum WalSyncMode
     Fsync = 3,
 }
 
+/// <summary>
+/// What to do on open when a completed write in the write-ahead log is damaged. A write that a crash
+/// cut short never completed, so it is always removed without an error.
+/// </summary>
+public enum WalRecoveryMode
+{
+    /// <summary>
+    /// Throw <see cref="InvalidDataException"/> and leave the files as they are (default), so that
+    /// lost data is noticed and a backup can be restored.
+    /// </summary>
+    FailIfDamaged = 0,
+
+    /// <summary>
+    /// Open without the damaged writes and permanently remove them from the log. Every write that
+    /// can still be read is kept. Keys changed by a damaged write go back to their previous value.
+    /// </summary>
+    SkipDamaged = 1,
+}
+
 /// <summary>SSTable block compression algorithm.</summary>
 public enum CompressionKind
 {
@@ -171,6 +190,12 @@ public sealed class PithosOptions
     /// <see cref="WalSyncMode.Periodic"/>. Must be greater than zero. Default: 200 ms.
     /// </summary>
     public int WalSyncIntervalMs { get; init; } = 200;
+
+    /// <summary>
+    /// What to do on open when a completed write in the write-ahead log is damaged.
+    /// Default: <see cref="WalRecoveryMode.FailIfDamaged"/>.
+    /// </summary>
+    public WalRecoveryMode WalRecoveryMode { get; init; } = WalRecoveryMode.FailIfDamaged;
 
     /// <summary>
     /// When <see langword="true"/>, all data lives exclusively in memory. No WAL is written,

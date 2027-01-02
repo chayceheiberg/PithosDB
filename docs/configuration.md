@@ -27,6 +27,7 @@ using var db = new PithosDb("path/to/data-directory", new PithosOptions
 | `CompactionFilter` | `null` | Optional `ICompactionFilter` applied at read time and during compaction |
 | `WalSyncMode` | `OsBuffer` | How far a write gets before the call returns: `Fsync`, `OsBuffer`, `Periodic` or `AppBuffer`. See [durability](architecture.md#write-ahead-log-wal--corewriteaheadlogcs) |
 | `WalSyncIntervalMs` | 200 | Flush interval when `WalSyncMode` is `Periodic` |
+| `WalRecoveryMode` | `FailIfDamaged` | What to do on open when a completed write in the log is damaged: `FailIfDamaged` throws an error, `SkipDamaged` opens without the damaged writes |
 | `InMemory` | `false` | Store everything in memory; no files written to disk |
 
 ## Choosing values
