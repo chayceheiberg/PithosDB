@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="50 73 240 240" width="256" height="256">
+  <title>PithosDB</title>
+  <g>
+    <path d="M136,122 Q84,118 88,160 Q90,178 106,184" fill="none" stroke="#993C1D" stroke-width="11" stroke-linecap="round"/>
+    <path d="M204,122 Q256,118 252,160 Q250,178 234,184" fill="none" stroke="#993C1D" stroke-width="11" stroke-linecap="round"/>
+    <path d="M148,96 L192,96 L192,122 Q194,134 208,140 Q226,150 230,172 L231,178 Q170,202 109,178 L110,172 Q114,150 132,140 Q146,134 148,122 Z" fill="#993C1D"/>
+    <path d="M107,190 Q170,214 233,190 L233,228 Q170,252 107,228 Z" fill="#BF5730"/>
+    <path d="M107,240 Q170,264 233,240 Q230,274 208,298 Q170,310 132,298 Q110,274 107,240 Z" fill="#D97B4A"/>
+    <ellipse cx="170" cy="92" rx="38" ry="11" fill="#D97B4A"/>
+    <ellipse cx="170" cy="91" rx="26" ry="6" fill="#5C2210"/>
+    <circle cx="208" cy="166" r="5" fill="#FAECE7"/>
+    <circle cx="213" cy="214" r="5" fill="#FAECE7"/>
+    <circle cx="208" cy="264" r="5" fill="#FAECE7"/>
+  </g>
+</svg>

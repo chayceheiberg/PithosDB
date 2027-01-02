@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="pithos-logo.svg" alt="Pithos" width="160" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="pithos-logo-dark.svg" />
+    <img src="pithos-logo.svg" alt="PithosDB: embedded key-value database for .NET" width="480" />
+  </picture>
 </p>
 
 # PithosDB
