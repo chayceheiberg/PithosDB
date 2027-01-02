@@ -50,11 +50,11 @@ public sealed class Transaction : IDisposable
         if (_writes.TryGetValue(key, out var buffered))
         {
             if (buffered.isDelete) { value = null; return false; }
-            value = buffered.value;
+            value = ByteArrays.Copy(buffered.value!);
             return true;
         }
 
-        _readSet.Add(key);
+        if (!_readSet.Contains(key)) _readSet.Add(ByteArrays.Copy(key));
         return _snapshot.TryGet(key, out value);
     }
 
@@ -65,7 +65,7 @@ public sealed class Transaction : IDisposable
     public void Put(byte[] key, byte[] value)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _writes[key] = (false, value);
+        _writes[ByteArrays.Copy(key)] = (false, ByteArrays.Copy(value));
     }
 
     /// <summary>
@@ -75,7 +75,7 @@ public sealed class Transaction : IDisposable
     public void Delete(byte[] key)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _writes[key] = (true, null);
+        _writes[ByteArrays.Copy(key)] = (true, null);
     }
 
     /// <summary>
@@ -109,8 +109,8 @@ public sealed class Transaction : IDisposable
         var batch = new WriteBatch();
         foreach (var (key, (isDelete, value)) in _writes)
         {
-            if (isDelete) batch.Delete(key);
-            else batch.Put(key, value!);
+            // These arrays are already private copies, so skip the copying in Put and Delete.
+            batch.Operations.Add((isDelete ? WalEntryType.Delete : WalEntryType.Put, key, value, null));
         }
         return batch;
     }

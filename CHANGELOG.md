@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Changing an array after passing it to a write, or after getting it from a read, no longer changes the stored data. Changing a key this way could also make other keys unreadable. Writes, and reads of recently written data, are slightly slower because the arrays are now copied
+- A `null` key or value is now rejected with `ArgumentNullException` before anything is written
+
 ---
 
 ## [2.1.0] - 2027-01-01

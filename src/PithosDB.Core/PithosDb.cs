@@ -94,7 +94,14 @@ public sealed class PithosDb : IDisposable
     public void Put(byte[] key, byte[] value) => _writes.Submit(PutRequest(key, value));
 
     private WriteRequest PutRequest(byte[] key, byte[] value) =>
-        new([(WalEntryType.Put, key, _options.EnableTtl ? ValueCodec.Encode(value) : value)]);
+        new([(WalEntryType.Put, ByteArrays.Copy(key), OwnValue(value))]);
+
+    // The bytes to store for a value from a caller, in an array the caller has no reference to.
+    private byte[] OwnValue(byte[] value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        return _options.EnableTtl ? ValueCodec.Encode(value) : ByteArrays.Copy(value);
+    }
 
     /// <summary>
     /// Inserts or updates <paramref name="key"/> with <paramref name="value"/>, expiring
@@ -113,8 +120,9 @@ public sealed class PithosDb : IDisposable
             throw new InvalidOperationException(
                 "TTL writes require PithosOptions.EnableTtl = true.");
 
+        ArgumentNullException.ThrowIfNull(value);
         var stored = ValueCodec.EncodeWithExpiry(value, DateTimeOffset.UtcNow.Add(ttl));
-        return new WriteRequest([(WalEntryType.Put, key, stored)]);
+        return new WriteRequest([(WalEntryType.Put, ByteArrays.Copy(key), stored)]);
     }
 
     /// <summary>
@@ -225,7 +233,7 @@ public sealed class PithosDb : IDisposable
     /// </summary>
     public void Delete(byte[] key) => _writes.Submit(DeleteRequest(key));
 
-    private static WriteRequest DeleteRequest(byte[] key) => new([(WalEntryType.Delete, key, null)]);
+    private static WriteRequest DeleteRequest(byte[] key) => new([(WalEntryType.Delete, ByteArrays.Copy(key), null)]);
 
     /// <summary>
     /// Deletes all live keys in the inclusive range [<paramref name="from"/>,
@@ -245,7 +253,7 @@ public sealed class PithosDb : IDisposable
         finally { _lock.ExitReadLock(); }
 
         var batch = new WriteBatch();
-        foreach (var key in keys) batch.Delete(key);
+        foreach (var key in keys) batch.Operations.Add((WalEntryType.Delete, key, null, null));
         return batch;
     }
 
@@ -266,11 +274,16 @@ public sealed class PithosDb : IDisposable
     public bool CompareAndSwap(byte[] key, byte[]? expectedValue, byte[] newValue) =>
         _writes.Submit(CompareAndSwapRequest(key, expectedValue, newValue));
 
-    private WriteRequest CompareAndSwapRequest(byte[] key, byte[]? expectedValue, byte[] newValue) =>
-        new([(WalEntryType.Put, key, _options.EnableTtl ? ValueCodec.Encode(newValue) : newValue)])
+    private WriteRequest CompareAndSwapRequest(byte[] key, byte[]? expectedValue, byte[] newValue)
+    {
+        // The condition runs later, possibly after an async caller has reused its arrays.
+        byte[] ownKey = ByteArrays.Copy(key);
+        byte[]? ownExpected = ByteArrays.CopyOrNull(expectedValue);
+        return new WriteRequest([(WalEntryType.Put, ownKey, OwnValue(newValue))])
         {
-            Condition = pending => BytesEqual(ReadCurrentValue(key, pending), expectedValue),
+            Condition = pending => BytesEqual(ReadCurrentValue(ownKey, pending), ownExpected),
         };
+    }
 
     // Reads the decoded user value for 'key', checking 'pending' (writes not yet in the MemTable)
     // first. Must only be called while the caller already holds _lock (read or write).
@@ -310,6 +323,15 @@ public sealed class PithosDb : IDisposable
     /// </summary>
     public bool TryGet(byte[] key, out byte[]? value)
     {
+        if (!Find(key, out value, out bool shared)) return false;
+        if (shared) value = ByteArrays.Copy(value!);
+        return true;
+    }
+
+    // When 'shared' is true, 'value' is the MemTable's own array and must not reach the caller.
+    private bool Find(byte[] key, out byte[]? value, out bool shared)
+    {
+        shared = false;
         _lock.EnterReadLock();
         try
         {
@@ -317,7 +339,9 @@ public sealed class PithosDb : IDisposable
             if (_memTable.TryGet(key, out raw))
             {
                 if (raw is null) { value = null; return false; } // tombstone
-                return DecodeAndFilter(key, raw, out value);
+                if (!DecodeAndFilter(key, raw, out value)) return false;
+                shared = ReferenceEquals(value, raw); // decoding a TTL header already makes a copy
+                return true;
             }
 
             foreach (var level in _levels)
@@ -342,13 +366,16 @@ public sealed class PithosDb : IDisposable
     /// Equivalent to <see cref="TryGet"/> without materialising the value — useful when
     /// only key presence needs to be confirmed.
     /// </summary>
-    public bool KeyExists(byte[] key) => TryGet(key, out _);
+    public bool KeyExists(byte[] key) => Find(key, out _, out _);
 
     /// <summary>
     /// Asynchronously returns <see langword="true"/> if <paramref name="key"/> exists.
     /// </summary>
     public Task<bool> KeyExistsAsync(byte[] key, CancellationToken cancellationToken = default)
-        => Task.Run(() => KeyExists(key), cancellationToken);
+    {
+        byte[] ownKey = ByteArrays.Copy(key);
+        return Task.Run(() => KeyExists(ownKey), cancellationToken);
+    }
 
     /// <summary>
     /// Returns all live key-value pairs whose keys fall within the inclusive range
@@ -361,7 +388,7 @@ public sealed class PithosDb : IDisposable
         _lock.EnterReadLock();
         try
         {
-            return CollectScan(from, to);
+            return ByteArrays.HandOut(CollectScan(from, to));
         }
         finally { _lock.ExitReadLock(); }
     }
@@ -414,13 +441,14 @@ public sealed class PithosDb : IDisposable
     {
         if (prefix.Length == 0) return Scan();
 
+        byte[] ownPrefix = ByteArrays.Copy(prefix); // used as the results are enumerated
         byte[]? upper = ComputePrefixUpperBound(prefix);
 
         _lock.EnterReadLock();
         try
         {
-            return CollectScan(prefix, upper)
-                .Where(e => e.key.AsSpan().StartsWith(prefix));
+            return ByteArrays.HandOut(CollectScan(prefix, upper)
+                .Where(e => e.key.AsSpan().StartsWith(ownPrefix)));
         }
         finally { _lock.ExitReadLock(); }
     }
@@ -456,7 +484,7 @@ public sealed class PithosDb : IDisposable
         {
             var results = CollectScan(from, to);
             results.Reverse();
-            return results;
+            return ByteArrays.HandOut(results);
         }
         finally { _lock.ExitReadLock(); }
     }
@@ -483,7 +511,8 @@ public sealed class PithosDb : IDisposable
         return true;
     }
 
-    private List<(byte[] key, byte[] value)> CollectScan(byte[]? from, byte[]? to)
+    // Entries marked 'shared' hold the MemTable's own arrays and must go through ByteArrays.HandOut.
+    private List<(byte[] key, byte[] value, bool shared)> CollectScan(byte[]? from, byte[]? to)
     {
         var comparer = ByteArrayComparer.Instance;
 
@@ -512,7 +541,7 @@ public sealed class PithosDb : IDisposable
             }
         }
 
-        var results = new List<(byte[] key, byte[] value)>();
+        var results = new List<(byte[] key, byte[] value, bool shared)>();
         byte[]? lastKey = null;
 
         while (pq.Count > 0)
@@ -549,7 +578,7 @@ public sealed class PithosDb : IDisposable
             if (from is not null && comparer.Compare(key, from) < 0) continue;
             if (to   is not null && comparer.Compare(key, to)   > 0) break;
 
-            results.Add((key, userValue));
+            results.Add((key, userValue, shared: idx == 0)); // source 0 is the MemTable
         }
 
         foreach (var e in enumerators) e.Dispose();
@@ -864,7 +893,10 @@ public sealed class PithosDb : IDisposable
     /// or is excluded by the compaction filter.
     /// </summary>
     public Task<byte[]?> GetAsync(byte[] key, CancellationToken cancellationToken = default)
-        => Task.Run<byte[]?>(() => TryGet(key, out var v) ? v : null, cancellationToken);
+    {
+        byte[] ownKey = ByteArrays.Copy(key);
+        return Task.Run<byte[]?>(() => TryGet(ownKey, out var v) ? v : null, cancellationToken);
+    }
 
     /// <summary>
     /// Asynchronously deletes <paramref name="key"/> by writing a tombstone.
@@ -878,7 +910,8 @@ public sealed class PithosDb : IDisposable
     /// </summary>
     public async Task DeleteRangeAsync(byte[]? from = null, byte[]? to = null, CancellationToken cancellationToken = default)
     {
-        var batch = await Task.Run(() => CollectDeletes(from, to), cancellationToken).ConfigureAwait(false);
+        byte[]? ownFrom = ByteArrays.CopyOrNull(from), ownTo = ByteArrays.CopyOrNull(to);
+        var batch = await Task.Run(() => CollectDeletes(ownFrom, ownTo), cancellationToken).ConfigureAwait(false);
         await WriteAsync(batch, cancellationToken).ConfigureAwait(false);
     }
 

@@ -4,6 +4,8 @@ A tour of the PithosDB API. For the options referenced here, see [Configuration]
 
 All public operations are thread-safe.
 
+PithosDB keeps its own copy of every key and value. You can reuse or change an array as soon as the call you passed it to returns, even if you have not awaited an async write yet. Arrays returned by reads are yours to change too.
+
 ---
 
 ## Opening a Database
