@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+---
+
+## [2.1.0] - 2027-01-01
+
 ### Added
 - Support for .NET 8 and .NET 9 alongside .NET 10. The `pithosdb` shell still needs .NET 10
 - Group commit — concurrent writes share one WAL flush, so `Fsync` throughput grows with the number of writes in flight
