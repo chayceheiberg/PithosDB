@@ -12,11 +12,13 @@ namespace PithosDB.Core.Storage;
 /// On open, the sparse index and bloom filter are loaded into memory; data
 /// blocks remain on disk and are read on demand. Each instance holds an open
 /// file handle — dispose when done.
+/// <para>
+/// If the index or bloom filter is damaged, both are rebuilt in memory from the data blocks.
+/// </para>
 /// </summary>
 public sealed class SSTableReader : IDisposable
 {
     private readonly FileStream _stream;
-    private readonly BinaryReader _reader;
     private readonly SafeFileHandle _handle;
     private readonly List<(byte[] firstKey, long offset)> _index;
     private readonly BloomFilter _bloom;
@@ -36,14 +38,17 @@ public sealed class SSTableReader : IDisposable
     /// cache on subsequent accesses to the same block. The cache stores decompressed
     /// block bytes so decompression only happens once per block per cache warm-up.
     /// </param>
+    /// <exception cref="InvalidDataException">
+    /// The file is damaged and its index can't be rebuilt without losing entries.
+    /// </exception>
     public SSTableReader(string path, IBlockCache? blockCache = null)
     {
         Path = path;
         _blockCache = blockCache;
         _stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        _reader = new BinaryReader(_stream);
-        (_index, _bloom, _bloomOffset) = ReadMetadata();
         _handle = _stream.SafeFileHandle;
+        try { (_index, _bloom, _bloomOffset) = ReadMetadata(); }
+        catch { _stream.Dispose(); throw; }
     }
 
     /// <summary>
@@ -198,33 +203,37 @@ public sealed class SSTableReader : IDisposable
         for (int b = 0; b < _index.Count; b++)
         {
             long end = b + 1 < _index.Count ? _index[b + 1].offset : _bloomOffset;
-            byte[] block = ReadBlock(_index[b].offset, end);
+            foreach (var entry in ParseEntries(ReadBlock(_index[b].offset, end)))
+                yield return entry;
+        }
+    }
 
-            int pos = 0;
-            int count = BinaryPrimitives.ReadInt32LittleEndian(block.AsSpan(pos));
+    private static IEnumerable<KeyValuePair<byte[], byte[]?>> ParseEntries(byte[] block)
+    {
+        int pos = 0;
+        int count = BinaryPrimitives.ReadInt32LittleEndian(block.AsSpan(pos));
+        pos += 4;
+
+        for (int i = 0; i < count; i++)
+        {
+            int keyLen = BinaryPrimitives.ReadInt32LittleEndian(block.AsSpan(pos));
             pos += 4;
+            var key = block[pos..(pos + keyLen)];
+            pos += keyLen;
 
-            for (int i = 0; i < count; i++)
+            bool isTombstone = block[pos] != 0;
+            pos += 1;
+
+            byte[]? value = null;
+            if (!isTombstone)
             {
-                int keyLen = BinaryPrimitives.ReadInt32LittleEndian(block.AsSpan(pos));
+                int valLen = BinaryPrimitives.ReadInt32LittleEndian(block.AsSpan(pos));
                 pos += 4;
-                var key = block[pos..(pos + keyLen)];
-                pos += keyLen;
-
-                bool isTombstone = block[pos] != 0;
-                pos += 1;
-
-                byte[]? value = null;
-                if (!isTombstone)
-                {
-                    int valLen = BinaryPrimitives.ReadInt32LittleEndian(block.AsSpan(pos));
-                    pos += 4;
-                    value = block[pos..(pos + valLen)];
-                    pos += valLen;
-                }
-
-                yield return new KeyValuePair<byte[], byte[]?>(key, value);
+                value = block[pos..(pos + valLen)];
+                pos += valLen;
             }
+
+            yield return new KeyValuePair<byte[], byte[]?>(key, value);
         }
     }
 
@@ -278,42 +287,117 @@ public sealed class SSTableReader : IDisposable
     }
 
     /// <summary>
-    /// Reads the 16-byte footer to locate the bloom filter and index sections,
-    /// then deserializes both into memory.
+    /// Reads the 16-byte footer to locate the bloom filter and index sections, then loads both
+    /// into memory, rebuilding them if they are damaged.
     /// </summary>
     private (List<(byte[] firstKey, long offset)> index, BloomFilter bloom, long bloomOffset) ReadMetadata()
     {
-        // Footer layout (last 16 bytes): [bloomOffset (8)] [indexOffset (8)]
-        _stream.Seek(-16, SeekOrigin.End);
-        long bloomOffset = _reader.ReadInt64();
-        long indexOffset = _reader.ReadInt64();
+        // End of the file: [bloom filter] [index] [checksum (8), from 2.3.0] [footer (16)]
+        long footerStart = _stream.Length - SSTableWriter.FooterSize;
+        if (footerStart < 0) throw Damaged();
+        Span<byte> footer = stackalloc byte[SSTableWriter.FooterSize];
+        ReadAt(_handle, footer, footerStart);
+        long bloomOffset = BinaryPrimitives.ReadInt64LittleEndian(footer);
+        long indexOffset = BinaryPrimitives.ReadInt64LittleEndian(footer[8..]);
+        if (bloomOffset < 0 || bloomOffset > footerStart) throw Damaged();
 
-        _stream.Seek(bloomOffset, SeekOrigin.Begin);
-        int hashCount = _reader.ReadInt32();
-        int bitCount = _reader.ReadInt32();
-        var bits = new bool[bitCount];
-        for (int i = 0; i < bitCount; i++)
-            bits[i] = _reader.ReadBoolean();
-        var bloom = new BloomFilter(bits, hashCount);
+        var sections = new byte[footerStart - bloomOffset];
+        ReadAt(_handle, sections, bloomOffset);
+        return TryParseMetadata(sections, footer, indexOffset - bloomOffset, out var index, out var bloom)
+            ? (index, bloom, bloomOffset)
+            : RebuildMetadata(bloomOffset);
+    }
 
-        _stream.Seek(indexOffset, SeekOrigin.Begin);
-        int count = _reader.ReadInt32();
-        var index = new List<(byte[], long)>(count);
-        for (int i = 0; i < count; i++)
+    private InvalidDataException Damaged() => new($"SSTable '{Path}' is damaged and can't be read.");
+
+    // Returns false if the sections fail their checksum or, in files without one, make no sense.
+    private static bool TryParseMetadata(ReadOnlySpan<byte> data, ReadOnlySpan<byte> footer, long indexStart,
+        out List<(byte[] firstKey, long offset)> index, out BloomFilter bloom)
+    {
+        index = [];
+        bloom = null!;
+
+        if (data.Length >= SSTableWriter.ChecksumSize
+            && BinaryPrimitives.ReadUInt32LittleEndian(data[^4..]) == SSTableWriter.ChecksumMagic)
         {
-            var keyLen = _reader.ReadInt32();
-            var key = _reader.ReadBytes(keyLen);
-            var offset = _reader.ReadInt64();
-            index.Add((key, offset));
+            uint stored = BinaryPrimitives.ReadUInt32LittleEndian(data[^8..]);
+            data = data[..^SSTableWriter.ChecksumSize];
+            if (SSTableWriter.MetadataChecksum(data, footer) != stored) return false;
         }
 
+        if (indexStart < 8 || indexStart > data.Length - 4) return false;
+        int hashCount = BinaryPrimitives.ReadInt32LittleEndian(data);
+        int bitCount = BinaryPrimitives.ReadInt32LittleEndian(data[4..]);
+        if (hashCount < 1 || bitCount < 1 || bitCount != indexStart - 8) return false;
+        var bits = new bool[bitCount];
+        for (int i = 0; i < bitCount; i++)
+        {
+            byte bit = data[8 + i];
+            if (bit > 1) return false;
+            bits[i] = bit == 1;
+        }
+
+        var rest = data[(int)indexStart..];
+        int count = BinaryPrimitives.ReadInt32LittleEndian(rest);
+        rest = rest[4..];
+        for (int i = 0; i < count; i++)
+        {
+            if (rest.Length < 4) return false;
+            int keyLength = BinaryPrimitives.ReadInt32LittleEndian(rest);
+            if (keyLength < 0 || rest.Length - 12 < keyLength) return false;
+            long offset = BinaryPrimitives.ReadInt64LittleEndian(rest[(4 + keyLength)..]);
+            index.Add((rest.Slice(4, keyLength).ToArray(), offset));
+            rest = rest[(12 + keyLength)..];
+        }
+        if (count < 0 || !rest.IsEmpty) return false;
+
+        bloom = new BloomFilter(bits, hashCount);
+        return true;
+    }
+
+    // Reads every data block to recreate the index and bloom filter. The blocks have to end exactly
+    // where the footer says, so a damaged block or offset is never mistaken for the end of the data.
+    private (List<(byte[] firstKey, long offset)> index, BloomFilter bloom, long bloomOffset) RebuildMetadata(long bloomOffset)
+    {
+        var index = new List<(byte[] firstKey, long offset)>();
+        var keys = new List<byte[]>();
+        long position = 0;
+        while (TryReadBlockAt(position, out var block, out long next))
+        {
+            bool first = true;
+            foreach (var (key, _) in ParseEntries(block))
+            {
+                if (first) index.Add((key, position));
+                first = false;
+                keys.Add(key);
+            }
+            position = next;
+        }
+        if (position != bloomOffset) throw Damaged();
+
+        var bloom = new BloomFilter(Math.Max(1, keys.Count));
+        foreach (var key in keys) bloom.Add(key);
         return (index, bloom, bloomOffset);
+    }
+
+    private bool TryReadBlockAt(long start, out byte[] block, out long end)
+    {
+        block = [];
+        end = start;
+        Span<byte> header = stackalloc byte[5];
+        if (_stream.Length - start < header.Length) return false;
+        ReadAt(_handle, header, start);
+        long length = 9L + BinaryPrimitives.ReadInt32LittleEndian(header[1..]);
+        if (length < 9 || length > _stream.Length - start) return false;
+        try { block = ReadBlock(start, start + length); }
+        catch (InvalidDataException) { return false; }
+        end = start + length;
+        return true;
     }
 
     /// <inheritdoc/>
     public void Dispose()
     {
-        _reader.Dispose();
         _stream.Dispose();
     }
 }

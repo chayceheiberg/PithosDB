@@ -90,7 +90,7 @@ Crash recovery. Without the WAL, any unflushed MemTable contents would be lost o
 **What it is:** The on-disk storage unit. Immutable once written.
 
 **How it works:**  
-`SSTableWriter` accepts a sorted entry sequence and writes it in fixed-size blocks (≤ 4 KB each). Each block is optionally compressed (LZ4), then written with a CRC32 checksum. After all data blocks, the file ends with a bloom filter section, a sparse index section, and a 16-byte footer pointing to both.
+`SSTableWriter` accepts a sorted entry sequence and writes it in fixed-size blocks (≤ 4 KB each). Each block is optionally compressed (LZ4), then written with a CRC32 checksum. After all data blocks, the file ends with a bloom filter section, a sparse index section, a checksum over both, and a 16-byte footer pointing to them. If that checksum doesn't match on open, the filter and index are rebuilt from the data blocks.
 
 `SSTableReader` loads the bloom filter and sparse index into memory on open. For a point lookup:
 1. Check the bloom filter — a definite miss skips all I/O for this file.
@@ -169,7 +169,7 @@ Bounding read amplification. Without compaction, reads would need to search an e
 **What it is:** A durable record of which SSTable files exist and which level they belong to.
 
 **How it works:**  
-Written as a simple serialized list of per-level file name lists. Names are stored without a folder, so a closed database can be moved, renamed or copied. Read on startup to reconstruct the `_levels` structure without scanning the directory. If the manifest is missing, `PithosDb` falls back to scanning for `*.sst` files and inferring their level from the filename prefix (`L0_`, `L1_`, etc.).
+Written as a simple serialized list of per-level file name lists. Names are stored without a folder, so a closed database can be moved, renamed or copied. Read on startup to reconstruct the `_levels` structure without scanning the directory. If a listed file is missing, opening the database fails with an error, unless `IgnoreMissingFiles` is set. If the manifest is missing, `PithosDb` falls back to scanning for `*.sst` files and inferring their level from the filename prefix (`L0_`, `L1_`, etc.).
 
 **Use case:**  
 Crash-safe level tracking. The compactor writes a new manifest after creating the merged file but before deleting source files. This ordering means the manifest always represents a consistent view of the level structure, even if the process crashes mid-compaction.

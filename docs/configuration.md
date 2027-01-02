@@ -28,6 +28,7 @@ using var db = new PithosDb("path/to/data-directory", new PithosOptions
 | `WalSyncMode` | `OsBuffer` | How far a write gets before the call returns: `Fsync`, `OsBuffer`, `Periodic` or `AppBuffer`. See [durability](architecture.md#write-ahead-log-wal--corewriteaheadlogcs) |
 | `WalSyncIntervalMs` | 200 | Flush interval when `WalSyncMode` is `Periodic` |
 | `WalRecoveryMode` | `FailIfDamaged` | What to do on open when a completed write in the log is damaged: `FailIfDamaged` throws an error, `SkipDamaged` opens without the damaged writes |
+| `IgnoreMissingFiles` | `false` | Open the database even if data files are missing, and permanently give up on what they held |
 | `InMemory` | `false` | Store everything in memory; no files written to disk |
 
 ## Choosing values

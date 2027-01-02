@@ -68,10 +68,19 @@ public sealed class PithosDb : IDisposable
         _compactor = new LeveledCompactor(directory, _options, _readerCache, _blockCache, _manifest, _lock);
         if (!_options.InMemory)
         {
-            if (fsync) DurableIO.SyncParentDirectory(directory);
-            RecoverFromWal();
-            _wal = new WriteAheadLog(Path.Combine(directory, "wal.log"), _options.WalSyncMode, _options.WalSyncIntervalMs);
-            RecoverSSTables();
+            try
+            {
+                if (fsync) DurableIO.SyncParentDirectory(directory);
+                RecoverFromWal();
+                _wal = new WriteAheadLog(Path.Combine(directory, "wal.log"), _options.WalSyncMode, _options.WalSyncIntervalMs);
+                RecoverSSTables();
+            }
+            catch
+            {
+                // Release the files, so that they can be repaired or opened with other options.
+                Dispose();
+                throw;
+            }
 
             _compactionThread = new Thread(CompactionLoop)
             {
@@ -652,6 +661,13 @@ public sealed class PithosDb : IDisposable
     {
         if (_manifest.TryRead(out var manifestLevels))
         {
+            var missing = manifestLevels.SelectMany(l => l).Where(p => !File.Exists(p)).ToList();
+            if (missing.Count > 0 && !_options.IgnoreMissingFiles)
+                throw new InvalidDataException(
+                    $"The database in '{_directory}' is missing {missing.Count} of its data files: " +
+                    string.Join(", ", missing.Take(5).Select(p => Path.GetFileName(p))) + (missing.Count > 5 ? ", ..." : "") +
+                    ". Restore them, or set PithosOptions.IgnoreMissingFiles to open the database without the data they held.");
+
             for (int i = 0; i < manifestLevels.Count; i++)
             {
                 while (_levels.Count <= i) _levels.Add([]);
@@ -663,6 +679,8 @@ public sealed class PithosDb : IDisposable
                     _readerCache[path] = new SSTableReader(path, _blockCache);
                 }
             }
+
+            if (missing.Count > 0) _manifest.Write(_levels);
 
             var knownFiles = new HashSet<string>(
                 manifestLevels.SelectMany(l => l).Select(p => Path.GetFileName(p)), StringComparer.OrdinalIgnoreCase);

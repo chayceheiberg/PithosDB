@@ -198,6 +198,18 @@ public sealed class PithosOptions
     public WalRecoveryMode WalRecoveryMode { get; init; } = WalRecoveryMode.FailIfDamaged;
 
     /// <summary>
+    /// Open the database even if some of its SSTable files are missing. By default
+    /// (<see langword="false"/>) opening throws <see cref="InvalidDataException"/> instead, so that
+    /// the files can be restored.
+    /// <para>
+    /// <b>Important:</b> opening with this set to <see langword="true"/> permanently gives up on the
+    /// missing files. Everything stored in them is lost, and keys that were overwritten or deleted in
+    /// them go back to their previous value.
+    /// </para>
+    /// </summary>
+    public bool IgnoreMissingFiles { get; init; } = false;
+
+    /// <summary>
     /// When <see langword="true"/>, all data lives exclusively in memory. No WAL is written,
     /// no SSTables are flushed to disk, and no state is recovered on open. Data is lost when
     /// the instance is disposed. Useful for testing, caching, and ephemeral workloads.
