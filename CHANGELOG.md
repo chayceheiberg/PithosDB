@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+---
+
+## [2.2.0] - 2027-01-02
+
 ### Added
 - `WalRecoveryMode` — what to do on open when a completed write in the write-ahead log is damaged. `FailIfDamaged` (the default) throws an error and leaves the files alone. `SkipDamaged` opens without the damaged writes and keeps the rest
 
