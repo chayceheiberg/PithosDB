@@ -74,10 +74,10 @@ Run it again and the data is still there. Use `PithosDb.OpenInMemory()` if you d
 git clone https://github.com/chayceheiberg/PithosDB.git
 cd PithosDB
 dotnet build
-dotnet test
+dotnet test -f net10.0
 ```
 
-Building requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). `dotnet test` runs the tests on .NET 8, 9 and 10, so it also needs the .NET 8 and 9 runtimes. To test on .NET 10 only, use `dotnet test -f net10.0`.
+You only need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), which builds the library for .NET 8, 9 and 10. To run the tests on .NET 8 and 9 too, see [Contributing](CONTRIBUTING.md#what-you-need-to-install).
 
 ---
 
