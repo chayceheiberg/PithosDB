@@ -8,7 +8,7 @@ This document describes the exact binary layout of every file PithosDB writes to
 
 SSTables are immutable files written by `SSTableWriter` and read by `SSTableReader`. Every flush and every compaction output produces one new SSTable.
 
-![SSTable file layout: data blocks, bloom filter section, sparse index section and a 16-byte footer](images/sstable-layout.svg)
+![SSTable file layout: data blocks, bloom filter section, sparse index section a metadata checksum and a 16-byte footer](images/sstable-layout.svg)
 
 ### Data block payload layout
 
@@ -30,6 +30,19 @@ Entries within a block are sorted in byte-lexicographic key order. Blocks within
 ### CRC32
 
 The CRC32 covers `[compression byte][payloadLen bytes][payload bytes]` — everything in the block record except the 4-byte CRC itself. Computed with `System.IO.Hashing.Crc32`. It is verified whenever a block is read from disk, by lookups, scans and compaction. A mismatch throws `InvalidDataException`.
+
+### Metadata checksum
+
+The 8 bytes before the footer protect the bloom filter, the index and the footer:
+
+```
+CRC32        : uint32  — over the bloom filter section, the index section and the footer
+magic        : uint32  = 0x4B484350 ("PCHK")
+```
+
+If the checksum doesn't match, the index and bloom filter are rebuilt in memory from the data blocks, so nothing is lost. Opening the file throws `InvalidDataException` if that isn't possible, which happens when a data block or the footer's `bloomOffset` is damaged too. The file itself isn't changed. It is replaced when it is next compacted.
+
+Files from 2.2.0 and earlier have no checksum. They can still be read, but only damage that makes the sections unreadable is noticed. Earlier versions ignore the checksum.
 
 ### Block cache key
 

@@ -13,6 +13,7 @@ namespace PithosDB.Core.Storage;
 /// [ data blocks (≤4 KB each) ]  ← each block: [compression:1][payloadLen:4][payload:N][CRC32:4]
 /// [ bloom filter section     ]  ← hashCount (int32), bitCount (int32), bits (bool[])
 /// [ sparse index section     ]  ← entry count (int32), (keyLen, key, blockOffset)…
+/// [ metadata checksum (8)    ]  ← CRC32 of the two sections above and the footer, magic (uint32)
 /// [ footer (16 bytes)        ]  ← bloomOffset (int64), indexOffset (int64)
 /// </code>
 /// </para>
@@ -20,6 +21,11 @@ namespace PithosDB.Core.Storage;
 public sealed class SSTableWriter
 {
     private const int BlockSize = 4096;
+
+    // Marks files with a metadata checksum. Files from version 2.2.0 and earlier have none.
+    internal const uint ChecksumMagic = 0x4B484350; // "PCHK"
+    internal const int ChecksumSize = 8;
+    internal const int FooterSize = 16;
 
     // Compression byte values stored in block headers.
     internal const byte CompressionNone = 0;
@@ -69,8 +75,19 @@ public sealed class SSTableWriter
         if (blockBuffer.Count > 0)
             FlushBlock(writer, blockBuffer, index, ref blockStart, compression);
 
+        WriteMetadata(writer, bloom, index);
+        writer.Flush();
+        stream.Flush(flushToDisk);
+        if (flushToDisk) DurableIO.SyncParentDirectory(path);
+    }
+
+    private static void WriteMetadata(BinaryWriter file, BloomFilter bloom, List<(byte[] firstKey, long offset)> index)
+    {
+        using var ms = new MemoryStream();
+        using var writer = new BinaryWriter(ms);
+        long bloomOffset = file.BaseStream.Position;
+
         // Bloom filter section
-        long bloomOffset = stream.Position;
         var (bits, hashCount) = bloom.Serialize();
         writer.Write(hashCount);
         writer.Write(bits.Length);
@@ -78,7 +95,7 @@ public sealed class SSTableWriter
             writer.Write(bit);
 
         // Index section
-        long indexOffset = stream.Position;
+        long indexOffset = bloomOffset + ms.Position;
         writer.Write(index.Count);
         foreach (var (firstKey, offset) in index)
         {
@@ -87,13 +104,25 @@ public sealed class SSTableWriter
             writer.Write(offset);
         }
 
-        // Footer: bloomOffset then indexOffset (16 bytes total)
-        writer.Write(bloomOffset);
-        writer.Write(indexOffset);
+        // Footer: bloomOffset then indexOffset
+        Span<byte> footer = stackalloc byte[FooterSize];
+        BinaryPrimitives.WriteInt64LittleEndian(footer, bloomOffset);
+        BinaryPrimitives.WriteInt64LittleEndian(footer[8..], indexOffset);
 
-        writer.Flush();
-        stream.Flush(flushToDisk);
-        if (flushToDisk) DurableIO.SyncParentDirectory(path);
+        // The checksum goes before the footer because earlier versions ignore anything there.
+        var sections = ms.GetBuffer().AsSpan(0, (int)ms.Length);
+        file.Write(sections);
+        file.Write(MetadataChecksum(sections, footer));
+        file.Write(ChecksumMagic);
+        file.Write(footer);
+    }
+
+    internal static uint MetadataChecksum(ReadOnlySpan<byte> sections, ReadOnlySpan<byte> footer)
+    {
+        var crc = new Crc32();
+        crc.Append(sections);
+        crc.Append(footer);
+        return crc.GetCurrentHashAsUInt32();
     }
 
     private static void FlushBlock(

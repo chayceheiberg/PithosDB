@@ -5,6 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- `IgnoreMissingFiles` — opens a database that has lost data files, without the data they held
+- A checksum over the bloom filter and index of each SSTable. Earlier versions can still read the new files
+
+### Changed
+- Opening a database with missing data files now fails with an error that names them, instead of silently continuing without their data
+
+### Fixed
+- A damaged bloom filter or index no longer hides keys. Both are rebuilt from the data when the file is opened. Files from earlier versions get a checksum when they are next compacted
+- A failed open no longer keeps the database's files locked
+
 ---
 
 ## [2.2.0] - 2027-01-02
