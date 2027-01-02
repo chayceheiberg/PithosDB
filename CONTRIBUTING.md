@@ -24,7 +24,7 @@ Plain `dotnet test` runs the tests on all three versions and fails if a runtime 
 dotnet test -f net10.0
 ```
 
-That is enough to open a pull request. Every push and pull request runs the full test suite on all three versions via GitHub Actions.
+That is enough to open a pull request. Every pull request, and every push to `main`, runs the full test suite on all three versions via GitHub Actions.
 
 Code in the library has to compile for .NET 8, so newer APIs need a fallback for the older versions.
 
