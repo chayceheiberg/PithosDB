@@ -18,7 +18,7 @@ A persistent, embedded key-value database for .NET. Add it as a library, point i
 
 ---
 
-## Why PithosDB?
+## Overview
 
 PithosDB is a lightweight key-value storage engine with strong performance. It's a single NuGet package written in C#, with no schema and no native dependencies. Add it as a library and it stores your data in a directory, inside your process.
 
