@@ -4,12 +4,29 @@
 
 ```bash
 dotnet build
-dotnet test
+dotnet test -f net10.0   # .NET 10 only
+dotnet test              # .NET 8, 9 and 10
 ```
 
-Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+### What you need to install
 
-Every push and pull request runs the full test suite via GitHub Actions.
+| To | Install |
+|---|---|
+| Build everything | [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) |
+| Run the tests on .NET 10 only | Nothing more |
+| Run the tests on every supported version | [.NET 8](https://dotnet.microsoft.com/download/dotnet/8.0) and [.NET 9](https://dotnet.microsoft.com/download/dotnet/9.0) runtimes |
+
+The .NET 10 SDK builds the library for .NET 8, 9 and 10, so you don't need the older SDKs. The older runtimes are only needed to run the tests on those versions.
+
+Plain `dotnet test` runs the tests on all three versions and fails if a runtime is missing. With only .NET 10 installed, use:
+
+```bash
+dotnet test -f net10.0
+```
+
+That is enough to open a pull request. Every push and pull request runs the full test suite on all three versions via GitHub Actions.
+
+Code in the library has to compile for .NET 8, so newer APIs need a fallback for the older versions.
 
 ## Releasing
 

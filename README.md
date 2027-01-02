@@ -12,7 +12,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" /></a>
 </p>
 
-A persistent, embedded key-value database for .NET. Add it as a library, point it at a directory, and your data is stored durably and read back quickly.
+A persistent, embedded key-value database for .NET. Add it as a library, point it at a directory, and your data is stored durably and read back quickly. Works with .NET 8, 9 and 10.
 
 **Docs:** [Usage](docs/usage.md) · [Configuration](docs/configuration.md) · [Benchmarks](docs/benchmarks.md) · [Architecture](docs/architecture.md) · [Storage Format](docs/storage-format.md)
 
@@ -72,10 +72,10 @@ Run it again and the data is still there. Use `PithosDb.OpenInMemory()` if you d
 git clone https://github.com/chayceheiberg/PithosDB.git
 cd PithosDB
 dotnet build
-dotnet test
+dotnet test -f net10.0
 ```
 
-Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+You only need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), which builds the library for .NET 8, 9 and 10. To run the tests on .NET 8 and 9 too, see [Contributing](CONTRIBUTING.md#what-you-need-to-install).
 
 ---
 
