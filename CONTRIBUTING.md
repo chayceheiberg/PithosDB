@@ -7,7 +7,7 @@ dotnet build
 dotnet test
 ```
 
-Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+Building requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). `dotnet test` runs the tests on .NET 8, 9 and 10, so it also needs the .NET 8 and 9 runtimes. To test on .NET 10 only, use `dotnet test -f net10.0`.
 
 Every push and pull request runs the full test suite via GitHub Actions.
 

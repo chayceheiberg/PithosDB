@@ -12,7 +12,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" /></a>
 </p>
 
-A persistent, embedded key-value database for .NET. Add it as a library, point it at a directory, and your data is stored durably and read back quickly.
+A persistent, embedded key-value database for .NET. Add it as a library, point it at a directory, and your data is stored durably and read back quickly. Works with .NET 8, 9 and 10.
 
 **Docs:** [Usage](docs/usage.md) · [Configuration](docs/configuration.md) · [Benchmarks](docs/benchmarks.md) · [Architecture](docs/architecture.md) · [Storage Format](docs/storage-format.md)
 
@@ -77,7 +77,7 @@ dotnet build
 dotnet test
 ```
 
-Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+Building requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). `dotnet test` runs the tests on .NET 8, 9 and 10, so it also needs the .NET 8 and 9 runtimes. To test on .NET 10 only, use `dotnet test -f net10.0`.
 
 ---
 
