@@ -640,6 +640,7 @@ public sealed class PithosDb : IDisposable
     private void RecoverFromWal()
     {
         WriteAheadLog.Recover(Path.Combine(_directory, "wal.log"), _options.WalSyncMode == WalSyncMode.Fsync,
+            _options.WalRecoveryMode,
             (type, key, value) =>
             {
                 if (type == WalEntryType.Put) _memTable.Put(key, value!);

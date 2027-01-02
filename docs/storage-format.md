@@ -39,62 +39,65 @@ The block cache is keyed by `(filePath, blockOffset)` where `blockOffset` is the
 
 ## Write-Ahead Log (WAL)
 
-The WAL lives at `{directory}/wal.log`. It is opened in append mode and truncated (deleted and recreated) after every successful MemTable flush. There are three record types.
+The WAL lives at `{directory}/wal.log`. It is appended to, then deleted and recreated after every successful MemTable flush. The file is a header followed by fragments, divided into 8 KB blocks counted from the start of the file.
 
-### Put record
+### File header
 
-Written by `AppendPut`.
-
-```
-type         : uint8  = 0x01 (WalEntryType.Put)
-keyLen       : int32
-key          : byte[]
-valLen       : int32
-value        : byte[]
-CRC32        : uint32  — over all preceding bytes of this record
-```
-
-### Delete record
-
-Written by `AppendDelete`.
+A fixed 19 bytes at the start of the file:
 
 ```
-type         : uint8  = 0x02 (WalEntryType.Delete)
-keyLen       : int32
-key          : byte[]
-CRC32        : uint32  — over all preceding bytes of this record
+type         : uint8  = 0x03
+payloadLen   : int32  = 10
+payload      : 0x02, int32 = -1, "PWAL", version (uint8 = 2)
+CRC32        : uint32  — over payload
 ```
 
-### Batch record
+PithosDB 2.1.1 and earlier read this as a batch record with an invalid key length and refuse to open the database. Without that, they would take the log for a damaged one and empty it.
 
-Written by `AppendBatch`. The CRC covers only the payload, not the type byte or length field.
+### Fragments
 
-```
-type         : uint8  = 0x03 (WalEntryType.Batch)
-payloadLen   : int32
-payload      : byte[]  — concatenated Put/Delete sub-records (see below)
-CRC32        : uint32  — over payload bytes only
-```
-
-Each sub-record inside the batch payload:
+A record is stored as one or more fragments. No fragment crosses a block boundary, so every block after the first starts with a fragment.
 
 ```
-type         : uint8   (0x01 = Put, 0x02 = Delete)
-keyLen       : int32
-key          : byte[]
-[if Put]
-  valLen     : int32
-  value      : byte[]
+CRC32        : uint32  — over the fragment's file offset (int64), then length, type and data
+length       : uint16  — bytes of data, at least 1
+type         : uint8   (1 = Full, 2 = First, 3 = Middle, 4 = Last)
+data         : byte[]
 ```
 
-### Replay semantics
+A record that fits is a single `Full` fragment. Otherwise it is split into `First`, any number of `Middle`, and `Last`. If 7 bytes or fewer are left in a block, they are filled with zeros.
 
-`WriteAheadLog.Replay` reads records sequentially. Any of the following causes replay to stop at that point (earlier records are unaffected and already re-applied):
+Including the file offset in the CRC means that bytes which only look like a fragment, such as a log stored as a value, are never read as one.
 
-- Fewer bytes remain than the next field requires (truncated record)
-- CRC32 mismatch (corrupt record or partial write)
+### Records
 
-This guarantees that a crash mid-write never produces a partially-applied record. On open, anything after the last valid record is cut off before new records are appended.
+The joined data of a record:
+
+```
+completedUpTo: int64   — file offset up to which writes had completed when this was logged
+operations   : (repeated until the end of the record)
+  type       : uint8   (0x01 = Put, 0x02 = Delete)
+  keyLen     : int32
+  key        : byte[]
+  [if Put]
+    valLen   : int32
+    value    : byte[]
+```
+
+A `Put` or `Delete` is a record with one operation. A `WriteBatch` or transaction is one record with all of its operations, and is replayed completely or not at all.
+
+### Recovery
+
+On open, records are replayed in order. When a fragment is damaged or cut off, reading resumes at the next intact fragment, which is at the latest at the start of the next block. What happens then depends on the records found after the damage:
+
+- **None has a `completedUpTo` beyond the damage.** The damaged write never completed, as after a crash in the middle of a write. Everything from the damage onwards is cut off, without an error.
+- **At least one does.** A write that had completed is damaged. With `WalRecoveryMode.FailIfDamaged` (the default), opening throws `InvalidDataException` and the files are left unchanged. With `SkipDamaged`, the remaining records are replayed and the log is rewritten without the damaged ones.
+
+Damage to the very last write can't be told apart from a write that was cut short, so it is removed without an error.
+
+### Logs from 2.1.1 and earlier
+
+These have no blocks or file header: each record is `[type][fields][CRC32]`, one after another. They are read on open and rewritten in the current format. Nothing in them marks where the next record starts, so replay stops without an error at the first damaged record.
 
 ---
 

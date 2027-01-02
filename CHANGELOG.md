@@ -5,6 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- `WalRecoveryMode` — what to do on open when a completed write in the write-ahead log is damaged. `FailIfDamaged` (the default) throws an error and leaves the files alone. `SkipDamaged` opens without the damaged writes and keeps the rest
+
+### Changed
+- The write-ahead log is now written in 8 KB blocks, so damage to one write no longer hides the ones after it. Logs from earlier versions are converted on open. Version 2.1.1 and earlier refuse to open a database with a log in the new format
+
+### Fixed
+- Damage in the middle of the write-ahead log no longer silently discards every write after it
+- `WalSyncMode.Periodic` no longer loses writes when the background flush runs at the same time as a write
+- After a failed write to the log, such as on a full disk, later writes are no longer lost on the next open
+
 ---
 
 ## [2.1.1] - 2027-01-01
