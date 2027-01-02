@@ -41,7 +41,10 @@ public sealed class Snapshot : IDisposable
         if (_mem.TryGetValue(key, out var raw))
         {
             if (raw is null) { value = null; return false; } // tombstone
-            return DecodeAndFilter(key, raw, out value);
+            if (!DecodeAndFilter(key, raw, out value)) return false;
+            // The MemTable's own array must not reach the caller.
+            if (ReferenceEquals(value, raw)) value = ByteArrays.Copy(raw);
+            return true;
         }
 
         foreach (var level in _levelPaths)
@@ -66,7 +69,7 @@ public sealed class Snapshot : IDisposable
     public IEnumerable<(byte[] key, byte[] value)> Scan(byte[]? from = null, byte[]? to = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return CollectScan(from, to);
+        return ByteArrays.HandOut(CollectScan(from, to));
     }
 
     private bool DecodeAndFilter(byte[] key, byte[] raw, out byte[]? value)
@@ -89,7 +92,8 @@ public sealed class Snapshot : IDisposable
         return true;
     }
 
-    private List<(byte[] key, byte[] value)> CollectScan(byte[]? from, byte[]? to)
+    // Entries marked 'shared' hold the MemTable's own arrays and must go through ByteArrays.HandOut.
+    private List<(byte[] key, byte[] value, bool shared)> CollectScan(byte[]? from, byte[]? to)
     {
         var comparer = ByteArrayComparer.Instance;
 
@@ -116,7 +120,7 @@ public sealed class Snapshot : IDisposable
             }
         }
 
-        var results = new List<(byte[] key, byte[] value)>();
+        var results = new List<(byte[] key, byte[] value, bool shared)>();
         byte[]? lastKey = null;
 
         while (pq.Count > 0)
@@ -150,7 +154,7 @@ public sealed class Snapshot : IDisposable
             if (from is not null && comparer.Compare(key, from) < 0) continue;
             if (to   is not null && comparer.Compare(key, to)   > 0) break;
 
-            results.Add((key, userValue));
+            results.Add((key, userValue, shared: idx == 0)); // source 0 is the MemTable
         }
 
         foreach (var e in enumerators) e.Dispose();

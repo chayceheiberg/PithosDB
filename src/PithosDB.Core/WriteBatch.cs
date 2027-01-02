@@ -6,6 +6,7 @@ namespace PithosDB.Core;
 /// An atomic batch of Put and Delete operations. When applied via
 /// <see cref="PithosDb.Write"/>, all operations are written to the WAL in a
 /// single CRC-guarded record: either every operation survives a crash or none do.
+/// Keys and values are copied as they are added, so the arrays passed in can be reused.
 /// </summary>
 public sealed class WriteBatch
 {
@@ -14,9 +15,7 @@ public sealed class WriteBatch
     /// <summary>Adds a Put operation to the batch.</summary>
     public WriteBatch Put(byte[] key, byte[] value)
     {
-        ArgumentNullException.ThrowIfNull(key);
-        ArgumentNullException.ThrowIfNull(value);
-        Operations.Add((WalEntryType.Put, key, value, null));
+        Operations.Add((WalEntryType.Put, ByteArrays.Copy(key), ByteArrays.Copy(value), null));
         return this;
     }
 
@@ -27,17 +26,14 @@ public sealed class WriteBatch
     /// </summary>
     public WriteBatch Put(byte[] key, byte[] value, TimeSpan ttl)
     {
-        ArgumentNullException.ThrowIfNull(key);
-        ArgumentNullException.ThrowIfNull(value);
-        Operations.Add((WalEntryType.Put, key, value, ttl));
+        Operations.Add((WalEntryType.Put, ByteArrays.Copy(key), ByteArrays.Copy(value), ttl));
         return this;
     }
 
     /// <summary>Adds a Delete operation to the batch.</summary>
     public WriteBatch Delete(byte[] key)
     {
-        ArgumentNullException.ThrowIfNull(key);
-        Operations.Add((WalEntryType.Delete, key, null, null));
+        Operations.Add((WalEntryType.Delete, ByteArrays.Copy(key), null, null));
         return this;
     }
 }

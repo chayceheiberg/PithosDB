@@ -39,6 +39,8 @@ All public operations are thread-safe via a single `ReaderWriterLockSlim` and a 
 **How it works:**  
 Internally a `SortedDictionary<byte[], byte[]?>` keyed by `ByteArrayComparer` (lexicographic byte order). Deleted keys are stored as `null` (tombstone) rather than being removed, so that a delete in the MemTable shadows older values that may exist in SSTables below.
 
+Keys and values are copied when a write is called, before it is queued, and again when a read returns data straight from the MemTable. Otherwise a caller reusing a buffer could change stored data or break the sort order. Scans copy each entry as the caller reaches it, outside the lock.
+
 `SizeBytes` tracks the approximate in-memory footprint. When it exceeds `PithosOptions.MemTableSizeThreshold` (default 4 MB), `MaybeFlushMemTable` in `PithosDb` triggers a flush to a new L0 SSTable.
 
 **Use case:**  
